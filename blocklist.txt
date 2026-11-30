@@ -1,0 +1,32 @@
+# Words that can't be used in room names or descriptions. One per line, lower case.
+# Matching is on whole words, so "class" or "Scunthorpe" are fine. Common endings
+# (s, es, ed, er, ing) and simple disguises (sh1t, f u c k, fuuuck) are caught too.
+# Add or remove anything you like, then commit the change and Render will redeploy.
+fuck
+motherfucker
+shit
+bullshit
+bitch
+bastard
+cunt
+dick
+dickhead
+cock
+pussy
+asshole
+arsehole
+wanker
+twat
+whore
+slut
+prick
+nigger
+nigga
+faggot
+retard
+tranny
+kike
+spic
+chink
+gook
+paki
