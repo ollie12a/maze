@@ -19,6 +19,15 @@
   main { max-width: 34rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
   h1 { font: 2rem/1.15 var(--serif); margin: 0 0 .75rem; }
   p.desc { white-space: pre-wrap; margin: 0 0 2rem; }
+  .mapwrap { margin-top: 2rem; }
+  .mapwrap h2 { font: 1.1rem var(--serif); margin: 0 0 .5rem; }
+  #map { width: min(100%, 16rem); height: auto; display: block; border: 2px solid var(--line); border-radius: 2px; }
+  #map .link { stroke: var(--ink); stroke-width: 2; }
+  #map .link.unbuilt { stroke: var(--amber); stroke-dasharray: 3 3; }
+  #map .room { fill: var(--paper); stroke: var(--ink); stroke-width: 2; }
+  #map .room.here { fill: var(--amber); stroke: var(--amber); }
+  #map .unknown { fill: var(--faded); }
+  .legend { color: var(--faded); font-size: .85rem; margin: .5rem 0 0; }
   .meta { color: var(--faded); font-size: .85rem; margin-top: 2.5rem; }
 
   /* compass: the doors are the interface */
@@ -55,6 +64,12 @@
   <p class="desc" id="desc"></p>
   <nav class="compass" id="compass" aria-label="Exits"></nav>
 
+  <section class="mapwrap" aria-labelledby="mapTitle">
+    <h2 id="mapTitle">Your map</h2>
+    <svg id="map" role="img" aria-label="Map of the rooms you have visited"></svg>
+    <p class="legend">Shows rooms you've visited. Dashed amber paths are still unbuilt.</p>
+  </section>
+
   <form id="build" hidden>
     <h2 id="buildTitle">Build the room to the north</h2>
     <label for="rname">Room name</label>
@@ -78,7 +93,59 @@
 const DIRS = ["north", "east", "south", "west"];
 const OPPOSITE = { north: "south", south: "north", east: "west", west: "east" };
 const $ = id => document.getElementById(id);
-let current = null, preview = {}, buildDir = null;
+let current = null, preview = {}, buildDir = null, epoch = null;
+
+// ---- minimap: each visitor only sees rooms they have walked into -----------
+const SVGNS = "http://www.w3.org/2000/svg", CELL = 24, RADIUS = 3;
+const STEP = { north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0] };
+let seen = {};   // roomId -> { x, y, exits }, remembered in this browser
+
+function loadSeen() {
+  try {
+    const s = JSON.parse(localStorage.getItem("maze-seen") || "null");
+    if (s && s.epoch === epoch) { seen = s.rooms; return; }
+  } catch {}
+  seen = {}; // first visit, or the maze was reset
+}
+function saveSeen() {
+  try { localStorage.setItem("maze-seen", JSON.stringify({ epoch, rooms: seen })); } catch {}
+}
+function svg(tag, attrs) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  return el;
+}
+function drawMap() {
+  const map = $("map"), cx = current.x, cy = current.y;
+  const px = x => (x - cx) * CELL, py = y => -(y - cy) * CELL; // north is up
+  const half = (RADIUS + 0.5) * CELL;
+  map.setAttribute("viewBox", [-half, -half, half * 2, half * 2].join(" "));
+  const here = new Set(Object.values(seen).map(r => r.x + "," + r.y));
+  const links = [], rooms = [], unknown = new Set();
+
+  for (const [id, r] of Object.entries(seen)) {
+    const x = px(r.x), y = py(r.y);
+    for (const [d, target] of Object.entries(r.exits)) {
+      const [dx, dy] = STEP[d], nx = r.x + dx, ny = r.y + dy;
+      const known = here.has(nx + "," + ny);
+      if (target === null) {            // unbuilt path: short dashed stub
+        links.push(svg("line", { class: "link unbuilt", x1: x, y1: y, x2: x + dx * CELL * .5, y2: y - dy * CELL * .5 }));
+      } else if (known) {               // door between two rooms you've seen: draw once
+        if (d === "north" || d === "east")
+          links.push(svg("line", { class: "link", x1: x, y1: y, x2: x + dx * CELL, y2: y - dy * CELL }));
+      } else {                          // door to a room you haven't visited
+        links.push(svg("line", { class: "link", x1: x, y1: y, x2: x + dx * CELL * .5, y2: y - dy * CELL * .5 }));
+        unknown.add(nx + "," + ny);
+      }
+    }
+    rooms.push(svg("rect", { class: "room" + (id === current.id ? " here" : ""), x: x - 7, y: y - 7, width: 14, height: 14 }));
+  }
+  const dots = [...unknown].map(k => {
+    const [ux, uy] = k.split(",").map(Number);
+    return svg("circle", { class: "unknown", cx: px(ux), cy: py(uy), r: 3 });
+  });
+  map.replaceChildren(...links, ...dots, ...rooms);
+}
 
 async function api(url, opts) {
   const res = await fetch(url, opts && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts) });
@@ -89,10 +156,19 @@ async function api(url, opts) {
 
 async function go(id) {
   try {
-    const { room, preview: pv, totalRooms } = await api("/api/rooms/" + encodeURIComponent(id));
+    const { room, preview: pv, totalRooms, epoch: ep } = await api("/api/rooms/" + encodeURIComponent(id));
     current = room; preview = pv; buildDir = null;
+    if (ep !== epoch) { epoch = ep; loadSeen(); }
+    seen[room.id] = { x: room.x, y: room.y, exits: room.exits };
+    // Keep remembered neighbours up to date: if this room has a door to a room we've
+    // seen, that room has a door back (it may have been an unbuilt path when we last saw it).
+    for (const [d, target] of Object.entries(room.exits)) {
+      if (target && seen[target]) seen[target].exits[OPPOSITE[d]] = room.id;
+    }
+    saveSeen();
     if (location.hash.slice(1) !== id) history.pushState(null, "", "#" + id);
     render(totalRooms);
+    drawMap();
   } catch (e) {
     $("name").textContent = "Lost";
     $("desc").textContent = e.message;
