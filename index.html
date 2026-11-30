@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Shared Maze</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Young+Serif&family=Instrument+Sans:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #e8ebe3; --ink: #1c2b2c; --faded: #9aa59f; --amber: #b8730c; --line: #c9d0c6;
+    --serif: "Young Serif", Georgia, serif; --sans: "Instrument Sans", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper: #172120; --ink: #e3e8df; --faded: #5f6e69; --amber: #e0a043; --line: #2c3b39; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 var(--sans); }
+  main { max-width: 34rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  h1 { font: 2rem/1.15 var(--serif); margin: 0 0 .75rem; }
+  p.desc { white-space: pre-wrap; margin: 0 0 2rem; }
+  .meta { color: var(--faded); font-size: .85rem; margin-top: 2.5rem; }
+
+  /* compass: the doors are the interface */
+  .compass { display: grid; grid-template-columns: 1fr 1fr 1fr; grid-template-rows: repeat(3, 4.25rem); gap: .5rem; max-width: 22rem; }
+  .compass .north { grid-area: 1 / 2; } .compass .west { grid-area: 2 / 1; }
+  .compass .east { grid-area: 2 / 3; }  .compass .south { grid-area: 3 / 2; }
+  .door { font: 600 .95rem var(--sans); border: 2px solid var(--ink); background: transparent; color: var(--ink);
+          border-radius: 2px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .door small { font-weight: 400; opacity: .75; }
+  .door:hover { background: var(--ink); color: var(--paper); }
+  .door.unbuilt { border-style: dashed; border-color: var(--amber); color: var(--amber); }
+  .door.unbuilt:hover { background: var(--amber); color: var(--paper); }
+  .wall { border: 2px solid var(--line); background: repeating-linear-gradient(45deg, transparent 0 6px, var(--line) 6px 7px); border-radius: 2px; }
+  :focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+
+  form { margin-top: 1.5rem; border-top: 2px solid var(--ink); padding-top: 1.25rem; }
+  form h2 { font: 1.3rem var(--serif); margin: 0 0 1rem; }
+  label { display: block; font-weight: 600; margin: 1rem 0 .25rem; }
+  input[type=text], textarea { width: 100%; font: inherit; color: inherit; background: transparent; border: 2px solid var(--ink); border-radius: 2px; padding: .5rem .6rem; }
+  textarea { min-height: 7rem; resize: vertical; }
+  fieldset { border: 0; padding: 0; margin: 1rem 0 0; }
+  legend { font-weight: 600; padding: 0; }
+  fieldset label { display: inline-flex; gap: .4rem; align-items: center; font-weight: 400; margin: .4rem 1rem 0 0; }
+  .actions { display: flex; gap: .75rem; margin-top: 1.25rem; }
+  .btn { font: 600 1rem var(--sans); padding: .55rem 1.1rem; border: 2px solid var(--ink); background: var(--ink); color: var(--paper); border-radius: 2px; cursor: pointer; }
+  .btn.ghost { background: transparent; color: var(--ink); }
+  .error { color: var(--amber); font-weight: 600; min-height: 1.5rem; margin-top: .75rem; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="name">Loading…</h1>
+  <p class="desc" id="desc"></p>
+  <nav class="compass" id="compass" aria-label="Exits"></nav>
+
+  <form id="build" hidden>
+    <h2 id="buildTitle">Build the room to the north</h2>
+    <label for="rname">Room name</label>
+    <input id="rname" type="text" maxlength="60" required>
+    <label for="rdesc">What do visitors see?</label>
+    <textarea id="rdesc" maxlength="600" required></textarea>
+    <fieldset id="extras">
+      <legend>Paths leading out of your room</legend>
+    </fieldset>
+    <div class="error" id="err" role="alert"></div>
+    <div class="actions">
+      <button class="btn" type="submit">Build room</button>
+      <button class="btn ghost" type="button" id="cancel">Cancel</button>
+    </div>
+  </form>
+
+  <p class="meta" id="meta"></p>
+</main>
+
+<script>
+const DIRS = ["north", "east", "south", "west"];
+const OPPOSITE = { north: "south", south: "north", east: "west", west: "east" };
+const $ = id => document.getElementById(id);
+let current = null, buildDir = null;
+
+async function api(url, opts) {
+  const res = await fetch(url, opts && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Something went wrong.");
+  return data;
+}
+
+async function go(id) {
+  try {
+    const { room, totalRooms } = await api("/api/rooms/" + encodeURIComponent(id));
+    current = room; buildDir = null;
+    if (location.hash.slice(1) !== id) history.pushState(null, "", "#" + id);
+    render(totalRooms);
+  } catch (e) {
+    $("name").textContent = "Lost";
+    $("desc").textContent = e.message;
+    $("compass").replaceChildren(); 
+    const back = document.createElement("button");
+    back.className = "btn"; back.textContent = "Back to the entrance";
+    back.onclick = start; $("compass").append(back);
+  }
+}
+
+function render(total) {
+  $("name").textContent = current.name;       // textContent everywhere: visitors write this content
+  $("desc").textContent = current.description;
+  $("build").hidden = true;
+  $("meta").textContent = total + (total === 1 ? " room" : " rooms") + " built so far. Share this page's address to send someone to this exact room.";
+  $("compass").replaceChildren(...DIRS.map(d => {
+    if (!(d in current.exits)) { const w = document.createElement("div"); w.className = "wall " + d; w.title = "Solid wall"; return w; }
+    const b = document.createElement("button");
+    const target = current.exits[d];
+    b.className = "door " + d + (target === null ? " unbuilt" : "");
+    b.append(d[0].toUpperCase() + d.slice(1));
+    const s = document.createElement("small");
+    s.textContent = target === null ? "Unbuilt: add a room" : "Door";
+    b.append(s);
+    b.onclick = () => target === null ? openBuilder(d) : go(target);
+    return b;
+  }));
+}
+
+function openBuilder(dir) {
+  buildDir = dir;
+  $("buildTitle").textContent = "Build the room to the " + dir;
+  $("rname").value = ""; $("rdesc").value = ""; $("err").textContent = "";
+  const fs = $("extras");
+  fs.querySelectorAll("label").forEach(l => l.remove());
+  DIRS.filter(d => d !== OPPOSITE[dir]).forEach(d => {
+    const l = document.createElement("label");
+    const c = document.createElement("input");
+    c.type = "checkbox"; c.value = d; c.checked = true;
+    l.append(c, d[0].toUpperCase() + d.slice(1));
+    fs.append(l);
+  });
+  $("build").hidden = false;
+  $("rname").focus();
+}
+
+$("cancel").onclick = () => { $("build").hidden = true; };
+$("build").onsubmit = async e => {
+  e.preventDefault();
+  const openExits = [...$("extras").querySelectorAll("input:checked")].map(c => c.value);
+  try {
+    const { room } = await api("/api/rooms", {
+      fromId: current.id, direction: buildDir, name: $("rname").value, description: $("rdesc").value, openExits
+    });
+    go(room.id); // walk into the room you just built
+  } catch (err) {
+    $("err").textContent = err.message;
+  }
+};
+
+async function start() {
+  const { id } = await api("/api/start");
+  go(id);
+}
+window.addEventListener("popstate", () => { const id = location.hash.slice(1); id ? go(id) : start(); });
+location.hash.slice(1) ? go(location.hash.slice(1)) : start();
+</script>
+</body>
+</html>
