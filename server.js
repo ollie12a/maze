@@ -4,6 +4,7 @@ const express = require("express");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { loadBlocklist, isClean } = require("./filter");
 
 const PORT = process.env.PORT || 3000;
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, "maze.json");
@@ -12,6 +13,12 @@ const OPPOSITE = { north: "south", south: "north", east: "west", west: "east" };
 const DELTA = { north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0] };
 const LIMITS = { name: 60, description: 600 };
 const BUILDS_PER_HOUR = 10; // per IP
+// Dead ends are welcome, but only while the maze keeps at least this many places to grow.
+// Below this, every new room must leave the number of growth points the same or higher.
+const MIN_OPEN = Number(process.env.MIN_OPEN) || 5;
+// Set ADMIN_PASSWORD in your host's environment settings to turn on /admin.html. Unset = admin is off.
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
+const blocklist = loadBlocklist(path.join(__dirname, "blocklist.txt"));
 
 // ---- storage ---------------------------------------------------------------
 // Every room has grid coordinates (x, y); the entrance is (0, 0), north is +y, east is +x.
@@ -49,8 +56,6 @@ const db = load();
 const key = (x, y) => x + "," + y;
 const byPos = new Map(Object.values(db.rooms).map(r => [key(r.x, r.y), r]));
 
-const frontier = () =>
-  Object.values(db.rooms).reduce((n, r) => n + Object.values(r.exits).filter(v => v === null).length, 0);
 
 // What is next to the spot (x, y) in direction d?
 //   "free": nothing there        -> a new path can be opened
@@ -61,6 +66,53 @@ function neighbour(x, y, d) {
   if (!n) return { status: "free" };
   return OPPOSITE[d] in n.exits && n.exits[OPPOSITE[d]] === null
     ? { status: "join", room: n } : { status: "wall", room: n };
+}
+
+// A "growth point" is an unbuilt path that someone could really build a room at:
+// the spot beyond it must have at least one side that isn't walled off or already taken,
+// otherwise a room built there would be a pocket with nowhere to go.
+function growthPoints() {
+  let count = 0;
+  for (const r of Object.values(db.rooms)) {
+    for (const [d, target] of Object.entries(r.exits)) {
+      if (target !== null) continue;
+      const nx = r.x + DELTA[d][0], ny = r.y + DELTA[d][1];
+      if (DIRS.some(d2 => neighbour(nx, ny, d2).status === "free")) count++;
+    }
+  }
+  return count;
+}
+
+// Work out what a new room at the end of `dir` would look like.
+function planRoom(from, dir, wanted) {
+  const nx = from.x + DELTA[dir][0], ny = from.y + DELTA[dir][1];
+  const exits = {}, joins = [];   // joins = existing rooms this one connects to (includes `from`)
+  for (const d of DIRS) {
+    const n = neighbour(nx, ny, d);
+    if (n.status === "join") { exits[d] = n.room.id; joins.push([d, n.room]); }
+    else if (n.status === "free" && wanted.has(d)) exits[d] = null;
+    // "wall": leave the exit out, so it's a wall on our side too
+  }
+  return { nx, ny, exits, joins };
+}
+function commit(room, joins) {
+  db.rooms[room.id] = room;
+  byPos.set(key(room.x, room.y), room);
+  for (const [d, other] of joins) other.exits[OPPOSITE[d]] = room.id; // open the door from their side too
+}
+function revert(room, joins) {
+  delete db.rooms[room.id];
+  byPos.delete(key(room.x, room.y));
+  for (const [d, other] of joins) other.exits[OPPOSITE[d]] = null;
+}
+// Try the build, count growth points, then undo it. Allowed if the maze can always still grow,
+// and either has plenty of room to grow or this build doesn't make things worse.
+function keepsMazeGrowing(room, joins) {
+  const before = growthPoints();
+  commit(room, joins);
+  const after = growthPoints();
+  revert(room, joins);
+  return after >= 1 && (after >= MIN_OPEN || after >= before);
 }
 
 // ---- simple per-IP rate limit ---------------------------------------------
@@ -75,7 +127,9 @@ function allowBuild(ip) {
 
 // ---- api -------------------------------------------------------------------
 const app = express();
-// app.set("trust proxy", 1); // uncomment if you're behind nginx / a host's proxy
+// Behind a host's proxy (Render sets RENDER), req.ip must come from the forwarded header,
+// or every visitor would look like the same address and share one rate limit.
+if (process.env.RENDER || process.env.TRUST_PROXY) app.set("trust proxy", 1);
 app.use(express.json({ limit: "10kb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
@@ -88,8 +142,12 @@ function previewFor(room) {
   for (const [dir, target] of Object.entries(room.exits)) {
     if (target !== null) continue;
     const nx = room.x + DELTA[dir][0], ny = room.y + DELTA[dir][1];
-    preview[dir] = {};
-    for (const d of DIRS) preview[dir][d] = neighbour(nx, ny, d).status;
+    const around = {};
+    for (const d of DIRS) around[d] = neighbour(nx, ny, d).status;
+    // Would a room with no extra paths (a dead end) be allowed here right now?
+    const p = planRoom(room, dir, new Set());
+    const test = { id: "preview", x: p.nx, y: p.ny, exits: p.exits };
+    preview[dir] = { around, deadEndOk: keepsMazeGrowing(test, p.joins) };
   }
   return preview;
 }
@@ -100,6 +158,7 @@ app.get("/api/rooms/:id", (req, res) => {
   const room = db.rooms[req.params.id];
   if (!room) return res.status(404).json({ error: "That room doesn't exist." });
   res.json({ room: publicRoom(room), preview: previewFor(room), totalRooms: Object.keys(db.rooms).length,
+    removed: db.removed || [], // recently deleted room ids, so visitors' maps can forget them
     epoch: db.rooms[db.start].createdAt }); // changes if the maze is ever reset
 });
 
@@ -121,32 +180,97 @@ app.post("/api/rooms", (req, res) => {
   const cleanDesc = String(description || "").trim().slice(0, LIMITS.description);
   if (!cleanName || !cleanDesc) return res.status(400).json({ error: "Give the room a name and a description." });
 
-  // Work out the new room's exits from what surrounds it.
-  const wanted = new Set(Array.isArray(openExits) ? openExits : []);
-  const exits = {};
-  const joins = [];   // existing rooms this one connects to (always includes `from`)
-  let newPaths = 0;
-  for (const d of DIRS) {
-    const n = neighbour(nx, ny, d);
-    if (n.status === "join") { exits[d] = n.room.id; joins.push([d, n.room]); }
-    else if (n.status === "free" && wanted.has(d)) { exits[d] = null; newPaths++; }
-    // "wall": leave the exit out, so it's a wall on our side too
+  if (!isClean(cleanName, blocklist) || !isClean(cleanDesc, blocklist)) {
+    return res.status(400).json({ error: "Your text includes a word that isn't allowed here. Please reword it." });
   }
 
+  // Work out the new room's exits from what surrounds it.
+  const p = planRoom(from, direction, new Set(Array.isArray(openExits) ? openExits : []));
+  const id = crypto.randomBytes(5).toString("hex");
+  const room = { id, x: nx, y: ny, name: cleanName, description: cleanDesc, exits: p.exits, createdAt: Date.now() };
+
   // Never let the maze run out of places to grow.
-  if (frontier() - joins.length + newPaths < 1) {
-    return res.status(400).json({ error: "Open at least one path from this room so the maze can keep growing." });
+  if (!keepsMazeGrowing(room, p.joins)) {
+    return res.status(400).json({ error: "The maze needs more open paths right now. Leave at least one path open from your room so others can keep building." });
   }
 
   if (!allowBuild(req.ip)) return res.status(429).json({ error: "You've built a lot of rooms this hour. Try again later." });
 
-  const id = crypto.randomBytes(5).toString("hex");
-  const room = { id, x: nx, y: ny, name: cleanName, description: cleanDesc, exits, createdAt: Date.now() };
-  db.rooms[id] = room;
-  byPos.set(key(nx, ny), room);
-  for (const [d, other] of joins) other.exits[OPPOSITE[d]] = id; // open the door from their side too
+  commit(room, p.joins);
   save(db);
-  res.status(201).json({ room: publicRoom(room), joined: joins.length - 1 });
+  res.status(201).json({ room: publicRoom(room), joined: p.joins.length - 1 });
+});
+
+// ---- admin -----------------------------------------------------------------
+const adminFails = new Map();
+function requireAdmin(req, res, next) {
+  if (!ADMIN_PASSWORD) return res.status(404).json({ error: "Admin is not switched on." });
+  const now = Date.now();
+  const fails = (adminFails.get(req.ip) || []).filter(t => now - t < 15 * 60e3);
+  if (fails.length >= 10) return res.status(429).json({ error: "Too many wrong passwords. Try again in 15 minutes." });
+  const hash = s => crypto.createHash("sha256").update(String(s)).digest();
+  if (!crypto.timingSafeEqual(hash(req.get("x-admin-password") || ""), hash(ADMIN_PASSWORD))) {
+    fails.push(now); adminFails.set(req.ip, fails);
+    return res.status(401).json({ error: "Wrong password." });
+  }
+  next();
+}
+
+app.get("/api/admin/rooms", requireAdmin, (_req, res) => {
+  const rooms = Object.values(db.rooms).sort((a, b) => b.createdAt - a.createdAt).map(r => ({
+    id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, createdAt: r.createdAt, isStart: r.id === db.start
+  }));
+  res.json({ rooms, growthPoints: growthPoints() });
+});
+
+// Replace what a room says, but keep the room (and everything beyond it) in place.
+app.post("/api/admin/rooms/:id/clear", requireAdmin, (req, res) => {
+  const room = db.rooms[req.params.id];
+  if (!room) return res.status(404).json({ error: "No such room." });
+  room.name = "A quiet room";
+  room.description = "A moderator removed what was written here.";
+  save(db);
+  res.json({ ok: true });
+});
+
+// Delete a room. Doors into it become unbuilt paths again. If rooms beyond it would be cut
+// off from the entrance, the caller must confirm with ?cascade=1 and those rooms go too.
+app.delete("/api/admin/rooms/:id", requireAdmin, (req, res) => {
+  const target = db.rooms[req.params.id];
+  if (!target) return res.status(404).json({ error: "No such room." });
+  if (target.id === db.start) return res.status(400).json({ error: "The entrance can't be deleted." });
+
+  // Which rooms can still be reached from the entrance without going through the target?
+  const reached = new Set([db.start]), queue = [db.start];
+  while (queue.length) {
+    const r = db.rooms[queue.pop()];
+    for (const next of Object.values(r.exits)) {
+      if (next && next !== target.id && db.rooms[next] && !reached.has(next)) { reached.add(next); queue.push(next); }
+    }
+  }
+  const doomed = Object.keys(db.rooms).filter(id => !reached.has(id)); // includes the target
+  const cut = doomed.length - 1;
+  if (cut > 0 && req.query.cascade !== "1") {
+    return res.status(409).json({ error: "Rooms beyond this one would be cut off.", cutOff: cut });
+  }
+
+  const snapshot = JSON.stringify(db.rooms);
+  for (const id of doomed) delete db.rooms[id];
+  for (const r of Object.values(db.rooms)) {
+    for (const d of Object.keys(r.exits)) if (r.exits[d] && !db.rooms[r.exits[d]]) r.exits[d] = null;
+  }
+  byPos.clear();
+  for (const r of Object.values(db.rooms)) byPos.set(key(r.x, r.y), r);
+
+  if (growthPoints() < 1) { // should be near impossible, but never leave the maze unable to grow
+    db.rooms = JSON.parse(snapshot);
+    byPos.clear();
+    for (const r of Object.values(db.rooms)) byPos.set(key(r.x, r.y), r);
+    return res.status(400).json({ error: "Deleting that would leave the maze with nowhere to grow." });
+  }
+  db.removed = [...(db.removed || []), ...doomed].slice(-100);
+  save(db);
+  res.json({ ok: true, deleted: doomed.length });
 });
 
 app.listen(PORT, () => console.log(`Maze running on http://localhost:${PORT}`));
