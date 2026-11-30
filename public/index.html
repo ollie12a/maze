@@ -79,6 +79,7 @@
     <fieldset id="extras">
       <legend>Paths leading out of your room</legend>
     </fieldset>
+    <p class="legend" id="note"></p>
     <div class="error" id="err" role="alert"></div>
     <div class="actions">
       <button class="btn" type="submit">Build room</button>
@@ -93,7 +94,7 @@
 const DIRS = ["north", "east", "south", "west"];
 const OPPOSITE = { north: "south", south: "north", east: "west", west: "east" };
 const $ = id => document.getElementById(id);
-let current = null, preview = {}, buildDir = null, epoch = null;
+let current = null, preview = {}, buildDir = null, deadEndOk = true, epoch = null;
 
 // ---- minimap: each visitor only sees rooms they have walked into -----------
 const SVGNS = "http://www.w3.org/2000/svg", CELL = 24, RADIUS = 3;
@@ -156,9 +157,13 @@ async function api(url, opts) {
 
 async function go(id) {
   try {
-    const { room, preview: pv, totalRooms, epoch: ep } = await api("/api/rooms/" + encodeURIComponent(id));
+    const { room, preview: pv, totalRooms, epoch: ep, removed } = await api("/api/rooms/" + encodeURIComponent(id));
     current = room; preview = pv; buildDir = null;
     if (ep !== epoch) { epoch = ep; loadSeen(); }
+    // Forget rooms a moderator deleted, and turn doors into them back into unbuilt paths.
+    const gone = new Set(removed || []);
+    for (const id of Object.keys(seen)) if (gone.has(id)) delete seen[id];
+    for (const r of Object.values(seen)) for (const d in r.exits) if (gone.has(r.exits[d])) r.exits[d] = null;
     seen[room.id] = { x: room.x, y: room.y, exits: room.exits };
     // Keep remembered neighbours up to date: if this room has a door to a room we've
     // seen, that room has a door back (it may have been an unbuilt path when we last saw it).
@@ -204,7 +209,9 @@ function openBuilder(dir) {
   $("rname").value = ""; $("rdesc").value = ""; $("err").textContent = "";
   const fs = $("extras");
   fs.querySelectorAll("label").forEach(l => l.remove());
-  const around = (preview[dir] || {});
+  const around = (preview[dir] || {}).around || {};
+  deadEndOk = (preview[dir] || {}).deadEndOk !== false;
+  $("note").textContent = deadEndOk ? "" : "The maze needs more open paths right now, so leave at least one open from your room.";
   DIRS.filter(d => d !== OPPOSITE[dir]).forEach(d => {
     const l = document.createElement("label");
     if (around[d] === "join") {
@@ -226,6 +233,7 @@ $("cancel").onclick = () => { $("build").hidden = true; };
 $("build").onsubmit = async e => {
   e.preventDefault();
   const openExits = [...$("extras").querySelectorAll("input:checked")].map(c => c.value);
+  if (!deadEndOk && openExits.length === 0) { $("err").textContent = "Leave at least one path open so the maze can keep growing."; return; }
   try {
     const { room } = await api("/api/rooms", {
       fromId: current.id, direction: buildDir, name: $("rname").value, description: $("rdesc").value, openExits
