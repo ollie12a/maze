@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Maze admin</title>
+<style>
+  :root { --paper: #e8ebe3; --ink: #1c2b2c; --faded: #6f7b76; --amber: #b8730c; --line: #c9d0c6; --red: #a3261c; }
+  @media (prefers-color-scheme: dark) { :root { --paper: #172120; --ink: #e3e8df; --faded: #8d9a94; --amber: #e0a043; --line: #2c3b39; --red: #ff7b6e; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 44rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+  h1 { margin: 0 0 .25rem; font-size: 1.6rem; }
+  input[type=text], input[type=password] { font: inherit; color: inherit; background: transparent; border: 2px solid var(--ink); border-radius: 2px; padding: .45rem .6rem; width: 100%; }
+  button { font: 600 .9rem system-ui, sans-serif; padding: .4rem .8rem; border: 2px solid var(--ink); background: transparent; color: var(--ink); border-radius: 2px; cursor: pointer; }
+  button.primary { background: var(--ink); color: var(--paper); }
+  button.danger { border-color: var(--red); color: var(--red); }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+  .row { display: flex; gap: .6rem; margin: 1rem 0; }
+  .room { border: 2px solid var(--line); border-radius: 2px; padding: .8rem 1rem; margin: .75rem 0; }
+  .room h3 { margin: 0; font-size: 1.05rem; }
+  .room .meta { color: var(--faded); font-size: .85rem; }
+  .room p { margin: .4rem 0 .7rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .room .actions { display: flex; gap: .5rem; }
+  .error { color: var(--red); font-weight: 600; min-height: 1.4rem; }
+  .muted { color: var(--faded); }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Maze admin</h1>
+
+  <form id="login">
+    <p class="muted">Enter the admin password you set on your host (the ADMIN_PASSWORD setting).</p>
+    <div class="row">
+      <input id="pw" type="password" autocomplete="current-password" aria-label="Admin password" required>
+      <button class="primary" type="submit">Log in</button>
+    </div>
+  </form>
+
+  <section id="panel" hidden>
+    <p class="muted" id="stats"></p>
+    <div class="row">
+      <input id="search" type="text" placeholder="Search names and descriptions" aria-label="Search rooms">
+      <button id="logout" type="button">Log out</button>
+    </div>
+    <div id="list"></div>
+  </section>
+  <p class="error" id="err" role="alert"></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let pw = sessionStorage.getItem("maze-admin") || "", rooms = [];
+
+async function call(method, url) {
+  const res = await fetch(url, { method, headers: { "x-admin-password": pw } });
+  const data = await res.json().catch(() => ({}));
+  return { res, data };
+}
+
+async function load() {
+  $("err").textContent = "";
+  const { res, data } = await call("GET", "/api/admin/rooms");
+  if (!res.ok) {
+    sessionStorage.removeItem("maze-admin");
+    $("login").hidden = false; $("panel").hidden = true;
+    $("err").textContent = data.error || "Couldn't log in.";
+    return;
+  }
+  rooms = data.rooms;
+  $("login").hidden = true; $("panel").hidden = false;
+  $("stats").textContent = rooms.length + " rooms, " + data.growthPoints + " places left to build.";
+  draw();
+}
+
+function draw() {
+  const q = $("search").value.trim().toLowerCase();
+  const shown = rooms.filter(r => !q || (r.name + " " + r.description).toLowerCase().includes(q));
+  const list = $("list");
+  list.replaceChildren(...shown.slice(0, 200).map(r => {
+    const box = document.createElement("div"); box.className = "room";
+    const h = document.createElement("h3"); h.textContent = r.name;
+    const m = document.createElement("div"); m.className = "meta";
+    m.textContent = "(" + r.x + ", " + r.y + ") built " + new Date(r.createdAt).toLocaleString() + (r.isStart ? " (entrance)" : "");
+    const p = document.createElement("p"); p.textContent = r.description;
+    const a = document.createElement("div"); a.className = "actions";
+    const clear = document.createElement("button"); clear.textContent = "Clear text";
+    clear.onclick = () => act(r, "clear");
+    a.append(clear);
+    if (!r.isStart) {
+      const del = document.createElement("button"); del.className = "danger"; del.textContent = "Delete room";
+      del.onclick = () => act(r, "delete");
+      a.append(del);
+    }
+    box.append(h, m, p, a);
+    return box;
+  }));
+  if (shown.length > 200) {
+    const more = document.createElement("p"); more.className = "muted";
+    more.textContent = "Showing the newest 200 of " + shown.length + ". Use search to narrow it down.";
+    list.append(more);
+  }
+}
+
+async function act(r, what) {
+  $("err").textContent = "";
+  if (what === "clear") {
+    if (!confirm("Replace this room's text with a neutral message? The room stays in the maze.")) return;
+    await call("POST", "/api/admin/rooms/" + r.id + "/clear");
+  } else {
+    if (!confirm("Delete \"" + r.name + "\"? Doors into it become unbuilt paths again.")) return;
+    let { res, data } = await call("DELETE", "/api/admin/rooms/" + r.id);
+    if (res.status === 409) {
+      if (!confirm("Deleting this also removes " + data.cutOff + " room" + (data.cutOff === 1 ? "" : "s") + " beyond it that would be cut off from the entrance. Delete them all?")) return;
+      ({ res, data } = await call("DELETE", "/api/admin/rooms/" + r.id + "?cascade=1"));
+    }
+    if (!res.ok) { $("err").textContent = data.error || "Couldn't delete."; return; }
+  }
+  load();
+}
+
+$("login").onsubmit = e => { e.preventDefault(); pw = $("pw").value; sessionStorage.setItem("maze-admin", pw); $("pw").value = ""; load(); };
+$("logout").onclick = () => { sessionStorage.removeItem("maze-admin"); pw = ""; $("panel").hidden = true; $("login").hidden = false; };
+$("search").oninput = draw;
+if (pw) load();
+</script>
+</body>
+</html>
