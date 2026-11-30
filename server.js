@@ -18,6 +18,21 @@ const BUILDS_PER_HOUR = 10; // per IP
 const MIN_OPEN = Number(process.env.MIN_OPEN) || 5;
 // Set ADMIN_PASSWORD in your host's environment settings to turn on /admin.html. Unset = admin is off.
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
+// Visitors pick cosmetic design options from fixed lists. Keep these keys in sync with index.html.
+const STYLE_OPTIONS = {
+  wall: ["stone", "mossy", "sandstone", "basalt", "brick"],
+  light: ["torch", "candles", "crystals", "dark"],
+  feature: ["none", "fountain", "statue", "pillars"],
+};
+const DEFAULT_STYLE = { wall: "stone", light: "torch", feature: "none" };
+// Anything that isn't on the lists (or is missing, e.g. rooms built before styles existed) falls back to the default.
+function cleanStyle(s) {
+  const out = {};
+  for (const k of Object.keys(STYLE_OPTIONS)) {
+    out[k] = s && STYLE_OPTIONS[k].includes(s[k]) ? s[k] : DEFAULT_STYLE[k];
+  }
+  return out;
+}
 const blocklist = loadBlocklist(path.join(__dirname, "blocklist.txt"));
 
 // ---- storage ---------------------------------------------------------------
@@ -133,7 +148,7 @@ if (process.env.RENDER || process.env.TRUST_PROXY) app.set("trust proxy", 1);
 app.use(express.json({ limit: "10kb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-const publicRoom = r => ({ id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, exits: r.exits });
+const publicRoom = r => ({ id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, exits: r.exits, style: cleanStyle(r.style) });
 
 // For each unbuilt path, describe what surrounds the room that would be built there,
 // so the build form can say which paths join existing rooms and which are blocked.
@@ -163,7 +178,7 @@ app.get("/api/rooms/:id", (req, res) => {
 });
 
 app.post("/api/rooms", (req, res) => {
-  const { fromId, direction, name, description, openExits } = req.body || {};
+  const { fromId, direction, name, description, openExits, style } = req.body || {};
   const from = db.rooms[fromId];
   if (!from) return res.status(404).json({ error: "The room you came from doesn't exist." });
   if (!DIRS.includes(direction)) return res.status(400).json({ error: "Invalid direction." });
@@ -187,7 +202,7 @@ app.post("/api/rooms", (req, res) => {
   // Work out the new room's exits from what surrounds it.
   const p = planRoom(from, direction, new Set(Array.isArray(openExits) ? openExits : []));
   const id = crypto.randomBytes(5).toString("hex");
-  const room = { id, x: nx, y: ny, name: cleanName, description: cleanDesc, exits: p.exits, createdAt: Date.now() };
+  const room = { id, x: nx, y: ny, name: cleanName, description: cleanDesc, exits: p.exits, style: cleanStyle(style), createdAt: Date.now() };
 
   // Never let the maze run out of places to grow.
   if (!keepsMazeGrowing(room, p.joins)) {
