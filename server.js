@@ -99,7 +99,8 @@ app.get("/api/start", (_req, res) => res.json({ id: db.start }));
 app.get("/api/rooms/:id", (req, res) => {
   const room = db.rooms[req.params.id];
   if (!room) return res.status(404).json({ error: "That room doesn't exist." });
-  res.json({ room: publicRoom(room), preview: previewFor(room), totalRooms: Object.keys(db.rooms).length });
+  res.json({ room: publicRoom(room), preview: previewFor(room), totalRooms: Object.keys(db.rooms).length,
+    epoch: db.rooms[db.start].createdAt }); // changes if the maze is ever reset
 });
 
 app.post("/api/rooms", (req, res) => {
