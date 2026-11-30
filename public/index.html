@@ -22,11 +22,14 @@
   .mapwrap { margin-top: 2rem; }
   .mapwrap h2 { font: 1.1rem var(--serif); margin: 0 0 .5rem; }
   #map { width: min(100%, 16rem); height: auto; display: block; border: 2px solid var(--line); border-radius: 2px; }
-  #map .link { stroke: var(--ink); stroke-width: 2; }
-  #map .link.unbuilt { stroke: var(--amber); stroke-dasharray: 3 3; }
-  #map .room { fill: var(--paper); stroke: var(--ink); stroke-width: 2; }
-  #map .room.here { fill: var(--amber); stroke: var(--amber); }
-  #map .unknown { fill: var(--faded); }
+  #scene, #previewScene { display: block; width: 100%; height: auto; border: 2px solid var(--ink); border-radius: 2px; margin: 0 0 1.25rem; }
+  #previewScene { margin: .75rem 0 .25rem; border-color: var(--line); }
+  .group { margin: .75rem 0 0; }
+  .group > span { font-weight: 600; display: block; }
+  .chip { display: inline-flex; align-items: center; gap: .4rem; border: 2px solid var(--line); border-radius: 2px; padding: .2rem .6rem; margin: .3rem .4rem 0 0; cursor: pointer; font-weight: 400; }
+  .chip:has(input:checked) { border-color: var(--ink); }
+  .chip:has(input:focus-visible) { outline: 3px solid var(--amber); outline-offset: 2px; }
+  .chip input { margin: 0; }
   .legend { color: var(--faded); font-size: .85rem; margin: .5rem 0 0; }
   .meta { color: var(--faded); font-size: .85rem; margin-top: 2.5rem; }
 
@@ -61,13 +64,14 @@
 <body>
 <main>
   <h1 id="name">Loading…</h1>
+  <svg id="scene" viewBox="0 0 600 160" role="img" aria-label="The room"></svg>
   <p class="desc" id="desc"></p>
   <nav class="compass" id="compass" aria-label="Exits"></nav>
 
   <section class="mapwrap" aria-labelledby="mapTitle">
     <h2 id="mapTitle">Your map</h2>
     <svg id="map" role="img" aria-label="Map of the rooms you have visited"></svg>
-    <p class="legend">Shows rooms you've visited. Dashed amber paths are still unbuilt.</p>
+    <p class="legend">Rooms you've visited, carved out of solid rock. Dashed amber paths are still unbuilt.</p>
   </section>
 
   <form id="build" hidden>
@@ -76,6 +80,11 @@
     <input id="rname" type="text" maxlength="60" required>
     <label for="rdesc">What do visitors see?</label>
     <textarea id="rdesc" maxlength="600" required></textarea>
+    <fieldset id="design">
+      <legend>Design your room</legend>
+      <svg id="previewScene" viewBox="0 0 600 160" aria-hidden="true"></svg>
+      <div id="designGroups"></div>
+    </fieldset>
     <fieldset id="extras">
       <legend>Paths leading out of your room</legend>
     </fieldset>
@@ -96,9 +105,118 @@ const OPPOSITE = { north: "south", south: "north", east: "west", west: "east" };
 const $ = id => document.getElementById(id);
 let current = null, preview = {}, buildDir = null, deadEndOk = true, epoch = null;
 
-// ---- minimap: each visitor only sees rooms they have walked into -----------
+// ---- design options and drawing ------------------------------------------
+// Keep these keys in sync with STYLE_OPTIONS in server.js.
 const SVGNS = "http://www.w3.org/2000/svg", CELL = 24, RADIUS = 3;
+const WALLS = {
+  stone:     { label: "Grey stone",   shades: ["#8b9094", "#7d8286", "#979ca0"], mortar: "#5c6064" },
+  mossy:     { label: "Mossy stone",  shades: ["#6f8068", "#788a70", "#657560"], mortar: "#45523f", moss: true },
+  sandstone: { label: "Sandstone",    shades: ["#c9a874", "#d3b483", "#bf9d68"], mortar: "#9b7e4f" },
+  basalt:    { label: "Dark basalt",  shades: ["#454c52", "#3c4348", "#50585e"], mortar: "#23282b" },
+  brick:     { label: "Red brick",    shades: ["#a2503f", "#b35a47", "#92453a"], mortar: "#5e2c24" },
+};
+const LIGHTS = {
+  torch:    { label: "Torches",          glow: "#ffb347", dim: 0.22, floor: "#dcb88a" },
+  candles:  { label: "Candles",          glow: "#ffd98a", dim: 0.32, floor: "#e3d3a6" },
+  crystals: { label: "Glowing crystals", glow: "#7fd6ff", dim: 0.32, floor: "#9fb9c9" },
+  dark:     { label: "Darkness",         glow: "#ffffff", dim: 0.6,  floor: "#6e675a" },
+};
+const FEATURES = { none: "Nothing", fountain: "Fountain", statue: "Statue", pillars: "Pillars" };
+const DEFAULT_STYLE = { wall: "stone", light: "torch", feature: "none" };
 const STEP = { north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0] };
+
+function svg(tag, attrs, ...kids) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  for (const c of kids) if (c) e.append(c);
+  return e;
+}
+function cleanStyle(st) {
+  const out = {};
+  out.wall = st && WALLS[st.wall] ? st.wall : DEFAULT_STYLE.wall;
+  out.light = st && LIGHTS[st.light] ? st.light : DEFAULT_STYLE.light;
+  out.feature = st && FEATURES[st.feature] ? st.feature : DEFAULT_STYLE.feature;
+  return out;
+}
+
+// A tile of staggered bricks. `scale` sizes it; `extra` can add a patternTransform.
+function brickPattern(id, mat, scale, extra) {
+  const bricks = [[0, 0, 12, 8], [12, 0, 12, 8], [6, 8, 12, 8], [-6, 8, 12, 8], [18, 8, 12, 8]];
+  const p = svg("pattern", Object.assign({ id, width: 24 * scale, height: 16 * scale, viewBox: "0 0 24 16", patternUnits: "userSpaceOnUse" }, extra));
+  bricks.forEach(([x, y, w, h], i) =>
+    p.append(svg("rect", { x, y, width: w, height: h, fill: mat.shades[i % 3], stroke: mat.mortar, "stroke-width": 1 })));
+  if (mat.moss) [[4, 2, 3, 1.5], [16, 10, 3.5, 1.8], [9, 13, 2.5, 1.2], [20, 3, 2, 1]].forEach(([cx, cy, rx, ry]) =>
+    p.append(svg("ellipse", { cx, cy, rx, ry, fill: "#5f8a4a", opacity: 0.55 })));
+  return p;
+}
+
+// The illustrated view of a room, used on the room page and in the build form's preview.
+function renderScene(el, styleIn, pfx) {
+  const st = cleanStyle(styleIn), wall = WALLS[st.wall], light = LIGHTS[st.light];
+  const W = 600, H = 160, WALL_H = 110, kids = [];
+  const url = id => "url(#" + pfx + id + ")";
+  kids.push(svg("defs", {}, brickPattern(pfx + "w", wall, 2),
+    svg("radialGradient", { id: pfx + "g" },
+      svg("stop", { offset: "0", "stop-color": light.glow, "stop-opacity": 0.7 }),
+      svg("stop", { offset: "1", "stop-color": light.glow, "stop-opacity": 0 }))));
+  kids.push(svg("rect", { x: 0, y: 0, width: W, height: WALL_H, fill: url("w") }));
+  kids.push(svg("rect", { x: 0, y: WALL_H, width: W, height: H - WALL_H, fill: url("w") }));
+  kids.push(svg("rect", { x: 0, y: WALL_H, width: W, height: H - WALL_H, fill: "#000", opacity: 0.38 }));
+  kids.push(svg("rect", { x: 0, y: WALL_H - 1, width: W, height: 3, fill: wall.mortar }));
+
+  // Feature in the middle of the room
+  if (st.feature === "fountain") {
+    kids.push(svg("ellipse", { cx: 300, cy: 142, rx: 62, ry: 14, fill: "#6c7378" }),
+      svg("ellipse", { cx: 300, cy: 140, rx: 52, ry: 10, fill: "#5aa6d6" }),
+      svg("rect", { x: 294, y: 96, width: 12, height: 44, fill: "#7d8286" }),
+      svg("ellipse", { cx: 300, cy: 96, rx: 24, ry: 6, fill: "#8d9296" }),
+      svg("path", { d: "M300 92 Q268 96 270 132 M300 92 Q332 96 330 132 M300 92 Q300 110 300 130", stroke: "#a9dcf5", "stroke-width": 3, fill: "none", opacity: 0.85 }));
+  } else if (st.feature === "statue") {
+    kids.push(svg("rect", { x: 274, y: 116, width: 52, height: 34, fill: "#7a7f83" }),
+      svg("rect", { x: 270, y: 112, width: 60, height: 8, fill: "#8d9296" }),
+      svg("path", { d: "M282 112 L289 64 Q300 56 311 64 L318 112Z", fill: "#9aa0a4" }),
+      svg("circle", { cx: 300, cy: 50, r: 12, fill: "#a8aeb2" }),
+      svg("path", { d: "M289 68 L268 52 L272 47 L292 60Z", fill: "#9aa0a4" }));
+  } else if (st.feature === "pillars") {
+    for (const x of [200, 370]) {
+      kids.push(svg("rect", { x, y: 0, width: 30, height: H, fill: "#868b8f" }),
+        svg("rect", { x: x + 5, y: 0, width: 6, height: H, fill: "#a3a8ac" }),
+        svg("rect", { x: x - 6, y: 0, width: 42, height: 12, fill: "#767b7f" }),
+        svg("rect", { x: x - 6, y: H - 12, width: 42, height: 12, fill: "#767b7f" }));
+    }
+  }
+
+  // Dim the whole room, then add light sources on top so they stay bright
+  kids.push(svg("rect", { x: 0, y: 0, width: W, height: H, fill: "#000", opacity: light.dim }));
+  const glows = [];
+  const glow = (cx, cy, r) => glows.push(svg("circle", { cx, cy, r, fill: url("g") }));
+  if (st.light === "torch") {
+    for (const x of [100, 500]) {
+      kids.push(svg("rect", { x: x - 3, y: 46, width: 6, height: 24, fill: "#3a2f28" }),
+        svg("path", { d: `M${x} 14 C${x + 11} 28 ${x + 9} 46 ${x} 46 C${x - 9} 46 ${x - 11} 28 ${x} 14Z`, fill: "#ff8a1f" }),
+        svg("path", { d: `M${x} 26 C${x + 5} 34 ${x + 4} 44 ${x} 44 C${x - 4} 44 ${x - 5} 34 ${x} 26Z`, fill: "#ffe08a" }));
+      glow(x, 34, 130);
+    }
+  } else if (st.light === "candles") {
+    [[140, 0], [166, 6], [440, 2], [466, 8], [492, 0]].forEach(([x, dy]) => {
+      const y = 136 + dy / 2;
+      kids.push(svg("rect", { x: x - 3, y, width: 6, height: 14, fill: "#efe6d0" }),
+        svg("ellipse", { cx: x, cy: y - 5, rx: 3, ry: 6, fill: "#ffcf5a" }));
+      glow(x, y - 5, 55);
+    });
+  } else if (st.light === "crystals") {
+    [[110, 38], [150, 26], [450, 30], [490, 44]].forEach(([x, h]) => {
+      kids.push(svg("polygon", { points: `${x},${H - 6} ${x + 9},${H - 6 - h} ${x + 18},${H - 6}`, fill: "#7fd6ff", stroke: "#d8f3ff", "stroke-width": 1.5 }));
+      glow(x + 9, H - 6 - h / 2, 85);
+    });
+  }
+  kids.push(...glows);
+  el.replaceChildren(...kids);
+  el.setAttribute("aria-label", `A room with walls of ${wall.label.toLowerCase()}, lit by ${light.label.toLowerCase()}` +
+    (st.feature === "none" ? "." : `, with a ${FEATURES[st.feature].toLowerCase()}.`));
+}
+
+// ---- minimap: solid rock with passages and rooms carved out of it ----------
 let seen = {};   // roomId -> { x, y, exits }, remembered in this browser
 
 function loadSeen() {
@@ -111,41 +229,52 @@ function loadSeen() {
 function saveSeen() {
   try { localStorage.setItem("maze-seen", JSON.stringify({ epoch, rooms: seen })); } catch {}
 }
-function svg(tag, attrs) {
-  const el = document.createElementNS(SVGNS, tag);
-  for (const k in attrs) el.setAttribute(k, attrs[k]);
-  return el;
-}
 function drawMap() {
   const map = $("map"), cx = current.x, cy = current.y;
   const px = x => (x - cx) * CELL, py = y => -(y - cy) * CELL; // north is up
-  const half = (RADIUS + 0.5) * CELL;
+  const half = (RADIUS + 0.5) * CELL, OUTLINE = "#14181a", FLOOR = "#cdbf9f";
   map.setAttribute("viewBox", [-half, -half, half * 2, half * 2].join(" "));
+
+  // Textures are pinned to the world, so the stone doesn't slide around as you move.
+  const pin = { patternTransform: `translate(${-cx * CELL} ${cy * CELL})` };
+  const rock = { shades: ["#2d3336", "#343b3f", "#292f32"], mortar: "#1b1f21" };
+  const defs = svg("defs", {}, brickPattern("mm-rock", rock, 1, pin),
+    ...Object.entries(WALLS).map(([k, m]) => brickPattern("mm-" + k, m, 0.5, pin)));
+
   const here = new Set(Object.values(seen).map(r => r.x + "," + r.y));
-  const links = [], rooms = [], unknown = new Set();
+  const dug = [], stubs = [], rooms = [], holes = new Set();
+  const passage = (x1, y1, x2, y2, floor) => dug.push(
+    svg("line", { x1, y1, x2, y2, stroke: OUTLINE, "stroke-width": 11 }),
+    svg("line", { x1, y1, x2, y2, stroke: floor, "stroke-width": 7 }));
 
   for (const [id, r] of Object.entries(seen)) {
     const x = px(r.x), y = py(r.y);
     for (const [d, target] of Object.entries(r.exits)) {
       const [dx, dy] = STEP[d], nx = r.x + dx, ny = r.y + dy;
       const known = here.has(nx + "," + ny);
-      if (target === null) {            // unbuilt path: short dashed stub
-        links.push(svg("line", { class: "link unbuilt", x1: x, y1: y, x2: x + dx * CELL * .5, y2: y - dy * CELL * .5 }));
-      } else if (known) {               // door between two rooms you've seen: draw once
-        if (d === "north" || d === "east")
-          links.push(svg("line", { class: "link", x1: x, y1: y, x2: x + dx * CELL, y2: y - dy * CELL }));
+      if (target === null) {            // unbuilt path: a dark dead-end tunnel marked in amber
+        passage(x, y, x + dx * CELL * .8, y - dy * CELL * .8, "#2a2f32");
+        stubs.push(svg("line", { x1: x, y1: y, x2: x + dx * CELL * .8, y2: y - dy * CELL * .8, stroke: "#e0a043", "stroke-width": 2, "stroke-dasharray": "3 3" }));
+      } else if (known) {               // door between two rooms you've seen: carve once
+        if (d === "north" || d === "east") passage(x, y, x + dx * CELL, y - dy * CELL, FLOOR);
       } else {                          // door to a room you haven't visited
-        links.push(svg("line", { class: "link", x1: x, y1: y, x2: x + dx * CELL * .5, y2: y - dy * CELL * .5 }));
-        unknown.add(nx + "," + ny);
+        passage(x, y, x + dx * CELL, y - dy * CELL, FLOOR);
+        holes.add(nx + "," + ny);
       }
     }
-    rooms.push(svg("rect", { class: "room" + (id === current.id ? " here" : ""), x: x - 7, y: y - 7, width: 14, height: 14 }));
+    const st = cleanStyle(r.style);
+    rooms.push(svg("rect", { x: x - 9, y: y - 9, width: 18, height: 18, fill: `url(#mm-${st.wall})`, stroke: OUTLINE, "stroke-width": 1.5 }),
+      svg("rect", { x: x - 5, y: y - 5, width: 10, height: 10, fill: LIGHTS[st.light].floor, stroke: OUTLINE, "stroke-width": 1 }));
+    if (id === current.id) rooms.push(
+      svg("rect", { x: x - 12, y: y - 12, width: 24, height: 24, fill: "none", stroke: "#e0a043", "stroke-width": 2.5 }),
+      svg("circle", { cx: x, cy: y, r: 2.5, fill: "#b8730c" }));
   }
-  const dots = [...unknown].map(k => {
+  const unknown = [...holes].map(k => {
     const [ux, uy] = k.split(",").map(Number);
-    return svg("circle", { class: "unknown", cx: px(ux), cy: py(uy), r: 3 });
+    return svg("rect", { x: px(ux) - 5, y: py(uy) - 5, width: 10, height: 10, fill: "#1e2326", stroke: "#4a5256", "stroke-width": 1 });
   });
-  map.replaceChildren(...links, ...dots, ...rooms);
+  map.replaceChildren(defs, svg("rect", { x: -half, y: -half, width: half * 2, height: half * 2, fill: "url(#mm-rock)" }),
+    ...dug, ...stubs, ...unknown, ...rooms);
 }
 
 async function api(url, opts) {
@@ -164,7 +293,7 @@ async function go(id) {
     const gone = new Set(removed || []);
     for (const id of Object.keys(seen)) if (gone.has(id)) delete seen[id];
     for (const r of Object.values(seen)) for (const d in r.exits) if (gone.has(r.exits[d])) r.exits[d] = null;
-    seen[room.id] = { x: room.x, y: room.y, exits: room.exits };
+    seen[room.id] = { x: room.x, y: room.y, exits: room.exits, style: room.style };
     // Keep remembered neighbours up to date: if this room has a door to a room we've
     // seen, that room has a door back (it may have been an unbuilt path when we last saw it).
     for (const [d, target] of Object.entries(room.exits)) {
@@ -185,6 +314,7 @@ async function go(id) {
 }
 
 function render(total) {
+  renderScene($("scene"), current.style, "s");
   $("name").textContent = current.name;       // textContent everywhere: visitors write this content
   $("desc").textContent = current.description;
   $("build").hidden = true;
@@ -225,8 +355,40 @@ function openBuilder(dir) {
     }
     fs.append(l);
   });
+  initDesign();
   $("build").hidden = false;
   $("rname").focus();
+}
+
+function swatch(key) {
+  const s = svg("svg", { width: 28, height: 18, viewBox: "0 0 28 18", "aria-hidden": "true" },
+    svg("defs", {}, brickPattern("sw-" + key, WALLS[key], 0.6)),
+    svg("rect", { width: 28, height: 18, fill: `url(#sw-${key})` }));
+  return s;
+}
+function group(name, title, options, withSwatch) {
+  const box = document.createElement("div"); box.className = "group";
+  const t = document.createElement("span"); t.textContent = title; box.append(t);
+  Object.entries(options).forEach(([key, info], i) => {
+    const label = document.createElement("label"); label.className = "chip";
+    const r = document.createElement("input");
+    r.type = "radio"; r.name = name; r.value = key; r.checked = key === DEFAULT_STYLE[name];
+    r.onchange = () => renderScene($("previewScene"), readStyle(), "p");
+    label.append(r);
+    if (withSwatch) label.append(swatch(key));
+    label.append(typeof info === "string" ? info : info.label);
+    box.append(label);
+  });
+  return box;
+}
+function readStyle() {
+  const pick = n => (document.querySelector(`input[name="${n}"]:checked`) || {}).value;
+  return cleanStyle({ wall: pick("wall"), light: pick("light"), feature: pick("feature") });
+}
+function initDesign() {
+  $("designGroups").replaceChildren(
+    group("wall", "Walls", WALLS, true), group("light", "Lighting", LIGHTS), group("feature", "In the middle of the room", FEATURES));
+  renderScene($("previewScene"), DEFAULT_STYLE, "p");
 }
 
 $("cancel").onclick = () => { $("build").hidden = true; };
@@ -236,7 +398,7 @@ $("build").onsubmit = async e => {
   if (!deadEndOk && openExits.length === 0) { $("err").textContent = "Leave at least one path open so the maze can keep growing."; return; }
   try {
     const { room } = await api("/api/rooms", {
-      fromId: current.id, direction: buildDir, name: $("rname").value, description: $("rdesc").value, openExits
+      fromId: current.id, direction: buildDir, name: $("rname").value, description: $("rdesc").value, style: readStyle(), openExits
     });
     go(room.id); // walk into the room you just built
   } catch (err) {
