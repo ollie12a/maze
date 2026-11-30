@@ -78,7 +78,7 @@
 const DIRS = ["north", "east", "south", "west"];
 const OPPOSITE = { north: "south", south: "north", east: "west", west: "east" };
 const $ = id => document.getElementById(id);
-let current = null, buildDir = null;
+let current = null, preview = {}, buildDir = null;
 
 async function api(url, opts) {
   const res = await fetch(url, opts && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts) });
@@ -89,8 +89,8 @@ async function api(url, opts) {
 
 async function go(id) {
   try {
-    const { room, totalRooms } = await api("/api/rooms/" + encodeURIComponent(id));
-    current = room; buildDir = null;
+    const { room, preview: pv, totalRooms } = await api("/api/rooms/" + encodeURIComponent(id));
+    current = room; preview = pv; buildDir = null;
     if (location.hash.slice(1) !== id) history.pushState(null, "", "#" + id);
     render(totalRooms);
   } catch (e) {
@@ -107,7 +107,7 @@ function render(total) {
   $("name").textContent = current.name;       // textContent everywhere: visitors write this content
   $("desc").textContent = current.description;
   $("build").hidden = true;
-  $("meta").textContent = total + (total === 1 ? " room" : " rooms") + " built so far. Share this page's address to send someone to this exact room.";
+  $("meta").textContent = "Position (" + current.x + ", " + current.y + "), " + total + (total === 1 ? " room" : " rooms") + " built so far. Share this page's address to send someone to this exact room.";
   $("compass").replaceChildren(...DIRS.map(d => {
     if (!(d in current.exits)) { const w = document.createElement("div"); w.className = "wall " + d; w.title = "Solid wall"; return w; }
     const b = document.createElement("button");
@@ -128,11 +128,18 @@ function openBuilder(dir) {
   $("rname").value = ""; $("rdesc").value = ""; $("err").textContent = "";
   const fs = $("extras");
   fs.querySelectorAll("label").forEach(l => l.remove());
+  const around = (preview[dir] || {});
   DIRS.filter(d => d !== OPPOSITE[dir]).forEach(d => {
     const l = document.createElement("label");
-    const c = document.createElement("input");
-    c.type = "checkbox"; c.value = d; c.checked = true;
-    l.append(c, d[0].toUpperCase() + d.slice(1));
+    if (around[d] === "join") {
+      l.textContent = "The " + d + " path will join an existing room.";
+    } else if (around[d] === "wall") {
+      return; // a room already sits there with a wall facing this spot
+    } else {
+      const c = document.createElement("input");
+      c.type = "checkbox"; c.value = d; c.checked = true;
+      l.append(c, d[0].toUpperCase() + d.slice(1));
+    }
     fs.append(l);
   });
   $("build").hidden = false;
