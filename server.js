@@ -1,13 +1,14 @@
-// Shared maze server: Express + a JSON file for storage.
+// Shared maze server: Express + Postgres (or a JSON file when DATABASE_URL isn't set).
 // Run: npm install && npm start   (then open http://localhost:3000)
 const express = require("express");
-const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { loadBlocklist, isClean } = require("./filter");
+const { createStore, readFile } = require("./store");
 
 const PORT = process.env.PORT || 3000;
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, "maze.json");
+const store = createStore({ databaseUrl: process.env.DATABASE_URL, dataFile: DATA_FILE });
 const DIRS = ["north", "east", "south", "west"];
 const OPPOSITE = { north: "south", south: "north", east: "west", west: "east" };
 const DELTA = { north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0] };
@@ -43,34 +44,68 @@ const blocklist = loadBlocklist(path.join(__dirname, "blocklist.txt"));
 //   a direction set to a roomId  = door to that room
 function freshMaze() {
   const id = "start";
-  const data = { start: id, rooms: { [id]: {
+  return { start: id, removed: [], rooms: { [id]: {
     id, x: 0, y: 0, name: "The Entrance",
     description: "A stone hall lit by a single torch. Three archways lead into darkness. Nobody has built anything beyond them yet.",
     exits: { north: null, east: null, west: null },
+    style: { ...DEFAULT_STYLE },
     createdAt: Date.now()
   } } };
-  save(data);
-  return data;
 }
-function load() {
-  try {
-    const data = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-    // A maze saved before coordinates existed can't be upgraded reliably, so start fresh.
-    if (typeof data.rooms[data.start].x !== "number") return freshMaze();
-    return data;
-  } catch { return freshMaze(); }
-}
-function save(data) {
-  const tmp = DATA_FILE + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(data));
-  fs.renameSync(tmp, DATA_FILE); // atomic swap so a crash can't corrupt the file
-}
-const db = load();
+
+// The whole maze lives in memory while the server runs; every change is also written to the store.
+const db = { start: "start", rooms: {}, removed: [] };
 
 // Index of rooms by position, so we can tell what already exists at any spot.
 const key = (x, y) => x + "," + y;
-const byPos = new Map(Object.values(db.rooms).map(r => [key(r.x, r.y), r]));
+const byPos = new Map();
+function rebuildIndex() {
+  byPos.clear();
+  for (const r of Object.values(db.rooms)) byPos.set(key(r.x, r.y), r);
+}
 
+// Fill `db` from the store. Used at startup, and again after a failed save so memory matches storage.
+async function loadFromStore() {
+  const data = await store.load();
+  if (!data) return false;
+  db.start = data.start; db.rooms = data.rooms; db.removed = data.removed;
+  rebuildIndex();
+  return true;
+}
+
+async function init() {
+  if (await loadFromStore()) return;
+  // Nothing stored yet. Bring over an old maze.json if there is one, otherwise start a new maze.
+  const legacy = store.kind === "postgres" ? readFile(DATA_FILE) : null;
+  const data = legacy || freshMaze();
+  db.start = data.start; db.rooms = data.rooms; db.removed = data.removed;
+  rebuildIndex();
+  await store.persist(db, { upsert: Object.values(db.rooms), remove: [], meta: { start: db.start, removed: db.removed } });
+  console.log(legacy ? "Imported the existing maze.json into the database." : "Started a new maze.");
+}
+
+// Changes run one at a time, so two visitors can't tangle each other's saves.
+let queue = Promise.resolve();
+const withLock = fn => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run; };
+
+// Wrap a handler that changes the maze. The handler edits memory and returns
+// { status, body, changes }. We save `changes`; if saving fails we put memory back as it was.
+const mutate = handler => async (req, res) => {
+  try {
+    const out = await withLock(async () => {
+      const result = handler(req);
+      if (result.changes) {
+        try { await store.persist(db, result.changes); }
+        catch (err) { await loadFromStore().catch(() => {}); throw err; }
+      }
+      return result;
+    });
+    res.status(out.status || 200).json(out.body);
+  } catch (err) {
+    console.error("Save failed:", err);
+    res.status(500).json({ error: "Something went wrong saving that. Please try again." });
+  }
+};
 
 // What is next to the spot (x, y) in direction d?
 //   "free": nothing there        -> a new path can be opened
@@ -117,7 +152,7 @@ function commit(room, joins) {
 }
 function revert(room, joins) {
   delete db.rooms[room.id];
-  byPos.delete(key(room.x, room.y));
+  if (byPos.get(key(room.x, room.y)) === room) byPos.delete(key(room.x, room.y)); // never remove someone else's entry
   for (const [d, other] of joins) other.exits[OPPOSITE[d]] = null;
 }
 // Try the build, count growth points, then undo it. Allowed if the maze can always still grow,
@@ -157,6 +192,7 @@ function previewFor(room) {
   for (const [dir, target] of Object.entries(room.exits)) {
     if (target !== null) continue;
     const nx = room.x + DELTA[dir][0], ny = room.y + DELTA[dir][1];
+    if (byPos.has(key(nx, ny))) continue; // a path into an occupied spot can't be built, so there's nothing to preview
     const around = {};
     for (const d of DIRS) around[d] = neighbour(nx, ny, d).status;
     // Would a room with no extra paths (a dead end) be allowed here right now?
@@ -177,26 +213,28 @@ app.get("/api/rooms/:id", (req, res) => {
     epoch: db.rooms[db.start].createdAt }); // changes if the maze is ever reset
 });
 
-app.post("/api/rooms", (req, res) => {
+const fail = (status, error) => ({ status, body: { error } });
+
+app.post("/api/rooms", mutate(req => {
   const { fromId, direction, name, description, openExits, style } = req.body || {};
   const from = db.rooms[fromId];
-  if (!from) return res.status(404).json({ error: "The room you came from doesn't exist." });
-  if (!DIRS.includes(direction)) return res.status(400).json({ error: "Invalid direction." });
+  if (!from) return fail(404, "The room you came from doesn't exist.");
+  if (!DIRS.includes(direction)) return fail(400, "Invalid direction.");
 
   const nx = from.x + DELTA[direction][0], ny = from.y + DELTA[direction][1];
 
   // The path must be an unbuilt one, and the spot must be empty
   // (this also stops two people building the same spot at once).
   if (from.exits[direction] !== null || byPos.has(key(nx, ny))) {
-    return res.status(409).json({ error: "Someone already built a room there. Reload to see it." });
+    return fail(409, "Someone already built a room there. Reload to see it.");
   }
 
   const cleanName = String(name || "").trim().slice(0, LIMITS.name);
   const cleanDesc = String(description || "").trim().slice(0, LIMITS.description);
-  if (!cleanName || !cleanDesc) return res.status(400).json({ error: "Give the room a name and a description." });
+  if (!cleanName || !cleanDesc) return fail(400, "Give the room a name and a description.");
 
   if (!isClean(cleanName, blocklist) || !isClean(cleanDesc, blocklist)) {
-    return res.status(400).json({ error: "Your text includes a word that isn't allowed here. Please reword it." });
+    return fail(400, "Your text includes a word that isn't allowed here. Please reword it.");
   }
 
   // Work out the new room's exits from what surrounds it.
@@ -206,15 +244,16 @@ app.post("/api/rooms", (req, res) => {
 
   // Never let the maze run out of places to grow.
   if (!keepsMazeGrowing(room, p.joins)) {
-    return res.status(400).json({ error: "The maze needs more open paths right now. Leave at least one path open from your room so others can keep building." });
+    return fail(400, "The maze needs more open paths right now. Leave at least one path open from your room so others can keep building.");
   }
 
-  if (!allowBuild(req.ip)) return res.status(429).json({ error: "You've built a lot of rooms this hour. Try again later." });
+  if (!allowBuild(req.ip)) return fail(429, "You've built a lot of rooms this hour. Try again later.");
 
   commit(room, p.joins);
-  save(db);
-  res.status(201).json({ room: publicRoom(room), joined: p.joins.length - 1 });
-});
+  // Save the new room and every neighbour whose door now leads to it.
+  return { status: 201, body: { room: publicRoom(room), joined: p.joins.length - 1 },
+           changes: { upsert: [room, ...p.joins.map(([, other]) => other)] } };
+}));
 
 // ---- admin -----------------------------------------------------------------
 const adminFails = new Map();
@@ -233,27 +272,41 @@ function requireAdmin(req, res, next) {
 
 app.get("/api/admin/rooms", requireAdmin, (_req, res) => {
   const rooms = Object.values(db.rooms).sort((a, b) => b.createdAt - a.createdAt).map(r => ({
-    id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, createdAt: r.createdAt, isStart: r.id === db.start
+    id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, style: cleanStyle(r.style),
+    createdAt: r.createdAt, isStart: r.id === db.start
   }));
-  res.json({ rooms, growthPoints: growthPoints() });
+  res.json({ rooms, growthPoints: growthPoints(), options: STYLE_OPTIONS, limits: LIMITS, storage: store.kind });
 });
 
-// Replace what a room says, but keep the room (and everything beyond it) in place.
-app.post("/api/admin/rooms/:id/clear", requireAdmin, (req, res) => {
+// Replace what a room says with a neutral message, but keep the room in place.
+app.post("/api/admin/rooms/:id/clear", requireAdmin, mutate(req => {
   const room = db.rooms[req.params.id];
-  if (!room) return res.status(404).json({ error: "No such room." });
+  if (!room) return fail(404, "No such room.");
   room.name = "A quiet room";
   room.description = "A moderator removed what was written here.";
-  save(db);
-  res.json({ ok: true });
-});
+  return { body: { ok: true }, changes: { upsert: [room] } };
+}));
+
+// Rewrite a room's name, description and look. Admin edits skip the word filter.
+app.put("/api/admin/rooms/:id", requireAdmin, mutate(req => {
+  const room = db.rooms[req.params.id];
+  if (!room) return fail(404, "No such room.");
+  const { name, description, style } = req.body || {};
+  const cleanName = String(name || "").trim().slice(0, LIMITS.name);
+  const cleanDesc = String(description || "").trim().slice(0, LIMITS.description);
+  if (!cleanName || !cleanDesc) return fail(400, "A room needs a name and a description.");
+  room.name = cleanName;
+  room.description = cleanDesc;
+  room.style = cleanStyle({ ...cleanStyle(room.style), ...(style || {}) });
+  return { body: { ok: true }, changes: { upsert: [room] } };
+}));
 
 // Delete a room. Doors into it become unbuilt paths again. If rooms beyond it would be cut
 // off from the entrance, the caller must confirm with ?cascade=1 and those rooms go too.
-app.delete("/api/admin/rooms/:id", requireAdmin, (req, res) => {
+app.delete("/api/admin/rooms/:id", requireAdmin, mutate(req => {
   const target = db.rooms[req.params.id];
-  if (!target) return res.status(404).json({ error: "No such room." });
-  if (target.id === db.start) return res.status(400).json({ error: "The entrance can't be deleted." });
+  if (!target) return fail(404, "No such room.");
+  if (target.id === db.start) return fail(400, "The entrance can't be deleted.");
 
   // Which rooms can still be reached from the entrance without going through the target?
   const reached = new Set([db.start]), queue = [db.start];
@@ -266,26 +319,29 @@ app.delete("/api/admin/rooms/:id", requireAdmin, (req, res) => {
   const doomed = Object.keys(db.rooms).filter(id => !reached.has(id)); // includes the target
   const cut = doomed.length - 1;
   if (cut > 0 && req.query.cascade !== "1") {
-    return res.status(409).json({ error: "Rooms beyond this one would be cut off.", cutOff: cut });
+    return { status: 409, body: { error: "Rooms beyond this one would be cut off.", cutOff: cut } };
   }
 
   const snapshot = JSON.stringify(db.rooms);
   for (const id of doomed) delete db.rooms[id];
+  const touched = [];   // surviving rooms whose door into a deleted room became an unbuilt path
   for (const r of Object.values(db.rooms)) {
-    for (const d of Object.keys(r.exits)) if (r.exits[d] && !db.rooms[r.exits[d]]) r.exits[d] = null;
+    let changed = false;
+    for (const d of Object.keys(r.exits)) if (r.exits[d] && !db.rooms[r.exits[d]]) { r.exits[d] = null; changed = true; }
+    if (changed) touched.push(r);
   }
-  byPos.clear();
-  for (const r of Object.values(db.rooms)) byPos.set(key(r.x, r.y), r);
+  rebuildIndex();
 
   if (growthPoints() < 1) { // should be near impossible, but never leave the maze unable to grow
     db.rooms = JSON.parse(snapshot);
-    byPos.clear();
-    for (const r of Object.values(db.rooms)) byPos.set(key(r.x, r.y), r);
-    return res.status(400).json({ error: "Deleting that would leave the maze with nowhere to grow." });
+    rebuildIndex();
+    return fail(400, "Deleting that would leave the maze with nowhere to grow.");
   }
   db.removed = [...(db.removed || []), ...doomed].slice(-100);
-  save(db);
-  res.json({ ok: true, deleted: doomed.length });
-});
+  return { body: { ok: true, deleted: doomed.length },
+           changes: { upsert: touched, remove: doomed, meta: { removed: db.removed } } };
+}));
 
-app.listen(PORT, () => console.log(`Maze running on http://localhost:${PORT}`));
+init()
+  .then(() => app.listen(PORT, () => console.log(`Maze running on http://localhost:${PORT} (storage: ${store.kind})`)))
+  .catch(err => { console.error("Couldn't start:", err); process.exit(1); });
