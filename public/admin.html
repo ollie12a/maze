@@ -17,6 +17,11 @@
   button.primary { background: var(--ink); color: var(--paper); }
   button.danger { border-color: var(--red); color: var(--red); }
   button:focus-visible, input:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
+  textarea, select { font: inherit; color: inherit; background: transparent; border: 2px solid var(--ink); border-radius: 2px; padding: .4rem .5rem; width: 100%; }
+  textarea { min-height: 6rem; resize: vertical; }
+  select option { color: #000; }
+  label { display: block; font-weight: 600; margin: .7rem 0 .2rem; }
+  .styles { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; }
   .row { display: flex; gap: .6rem; margin: 1rem 0; }
   .room { border: 2px solid var(--line); border-radius: 2px; padding: .8rem 1rem; margin: .75rem 0; }
   .room h3 { margin: 0; font-size: 1.05rem; }
@@ -52,10 +57,12 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let pw = sessionStorage.getItem("maze-admin") || "", rooms = [];
+let pw = sessionStorage.getItem("maze-admin") || "", rooms = [], options = {}, limits = { name: 60, description: 600 };
 
-async function call(method, url) {
-  const res = await fetch(url, { method, headers: { "x-admin-password": pw } });
+async function call(method, url, body) {
+  const headers = { "x-admin-password": pw };
+  if (body) headers["Content-Type"] = "application/json";
+  const res = await fetch(url, { method, headers, body: body && JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
   return { res, data };
 }
@@ -69,9 +76,9 @@ async function load() {
     $("err").textContent = data.error || "Couldn't log in.";
     return;
   }
-  rooms = data.rooms;
+  rooms = data.rooms; options = data.options || {}; limits = data.limits || limits;
   $("login").hidden = true; $("panel").hidden = false;
-  $("stats").textContent = rooms.length + " rooms, " + data.growthPoints + " places left to build.";
+  $("stats").textContent = rooms.length + " rooms, " + data.growthPoints + " places left to build. Saving to " + (data.storage === "postgres" ? "Postgres." : "a local file (set DATABASE_URL to use Postgres).");
   draw();
 }
 
@@ -86,9 +93,11 @@ function draw() {
     m.textContent = "(" + r.x + ", " + r.y + ") built " + new Date(r.createdAt).toLocaleString() + (r.isStart ? " (entrance)" : "");
     const p = document.createElement("p"); p.textContent = r.description;
     const a = document.createElement("div"); a.className = "actions";
+    const edit = document.createElement("button"); edit.textContent = "Edit";
+    edit.onclick = () => editCard(r, box);
     const clear = document.createElement("button"); clear.textContent = "Clear text";
     clear.onclick = () => act(r, "clear");
-    a.append(clear);
+    a.append(edit, clear);
     if (!r.isStart) {
       const del = document.createElement("button"); del.className = "danger"; del.textContent = "Delete room";
       del.onclick = () => act(r, "delete");
@@ -102,6 +111,39 @@ function draw() {
     more.textContent = "Showing the newest 200 of " + shown.length + ". Use search to narrow it down.";
     list.append(more);
   }
+}
+
+// Swap a room's card for an edit form.
+function editCard(r, box) {
+  const field = (labelText, input) => {
+    const l = document.createElement("label"); l.textContent = labelText; return [l, input];
+  };
+  const name = document.createElement("input"); name.type = "text"; name.value = r.name; name.maxLength = limits.name;
+  const desc = document.createElement("textarea"); desc.value = r.description; desc.maxLength = limits.description;
+  const grid = document.createElement("div"); grid.className = "styles";
+  const selects = {};
+  for (const [k, title] of [["wall", "Walls"], ["light", "Lighting"], ["feature", "Middle of room"]]) {
+    const sel = document.createElement("select");
+    for (const v of options[k] || []) {
+      const o = document.createElement("option"); o.value = v; o.textContent = v[0].toUpperCase() + v.slice(1);
+      o.selected = v === (r.style || {})[k]; sel.append(o);
+    }
+    selects[k] = sel;
+    const wrap = document.createElement("div"); wrap.append(...field(title, sel)); grid.append(wrap);
+  }
+  const msg = document.createElement("div"); msg.className = "error"; msg.setAttribute("role", "alert");
+  const save = document.createElement("button"); save.className = "primary"; save.textContent = "Save changes";
+  const cancel = document.createElement("button"); cancel.textContent = "Cancel"; cancel.onclick = draw;
+  save.onclick = async () => {
+    const style = {}; for (const k in selects) style[k] = selects[k].value;
+    const { res, data } = await call("PUT", "/api/admin/rooms/" + r.id, { name: name.value, description: desc.value, style });
+    if (!res.ok) { msg.textContent = data.error || "Couldn't save."; return; }
+    load();
+  };
+  const actions = document.createElement("div"); actions.className = "actions"; actions.append(save, cancel);
+  const title = document.createElement("h3"); title.textContent = "Editing (" + r.x + ", " + r.y + ")";
+  box.replaceChildren(title, ...field("Name", name), ...field("Description", desc), grid, msg, actions);
+  name.focus();
 }
 
 async function act(r, what) {

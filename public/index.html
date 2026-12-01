@@ -30,6 +30,9 @@
   .chip:has(input:checked) { border-color: var(--ink); }
   .chip:has(input:focus-visible) { outline: 3px solid var(--amber); outline-offset: 2px; }
   .chip input { margin: 0; }
+  #map g.visited { cursor: pointer; }
+  #map g.visited:hover rect:first-of-type { stroke: #e0a043; }
+  #map g.visited:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
   .legend { color: var(--faded); font-size: .85rem; margin: .5rem 0 0; }
   .meta { color: var(--faded); font-size: .85rem; margin-top: 2.5rem; }
 
@@ -71,7 +74,7 @@
   <section class="mapwrap" aria-labelledby="mapTitle">
     <h2 id="mapTitle">Your map</h2>
     <svg id="map" role="img" aria-label="Map of the rooms you have visited"></svg>
-    <p class="legend">Rooms you've visited, carved out of solid rock. Dashed amber paths are still unbuilt.</p>
+    <p class="legend">Rooms you've visited, carved out of solid rock. Click one to go back to it. Dashed amber paths are still unbuilt.</p>
   </section>
 
   <form id="build" hidden>
@@ -263,11 +266,23 @@ function drawMap() {
       }
     }
     const st = cleanStyle(r.style);
-    rooms.push(svg("rect", { x: x - 9, y: y - 9, width: 18, height: 18, fill: `url(#mm-${st.wall})`, stroke: OUTLINE, "stroke-width": 1.5 }),
+    const label = r.name || "a room you've visited";
+    const g = svg("g", {},
+      svg("title", {}, label),
+      svg("rect", { x: x - 9, y: y - 9, width: 18, height: 18, fill: `url(#mm-${st.wall})`, stroke: OUTLINE, "stroke-width": 1.5 }),
       svg("rect", { x: x - 5, y: y - 5, width: 10, height: 10, fill: LIGHTS[st.light].floor, stroke: OUTLINE, "stroke-width": 1 }));
-    if (id === current.id) rooms.push(
-      svg("rect", { x: x - 12, y: y - 12, width: 24, height: 24, fill: "none", stroke: "#e0a043", "stroke-width": 2.5 }),
-      svg("circle", { cx: x, cy: y, r: 2.5, fill: "#b8730c" }));
+    if (id === current.id) {
+      g.append(svg("rect", { x: x - 12, y: y - 12, width: 24, height: 24, fill: "none", stroke: "#e0a043", "stroke-width": 2.5 }),
+        svg("circle", { cx: x, cy: y, r: 2.5, fill: "#b8730c" }));
+      g.setAttribute("aria-label", label + " (you are here)");
+    } else {
+      // Rooms you've walked through are shortcuts: click (or press Enter on) one to go back to it.
+      g.setAttribute("class", "visited"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button");
+      g.setAttribute("aria-label", "Go to " + label);
+      g.onclick = () => go(id);
+      g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(id); } };
+    }
+    rooms.push(g);
   }
   const unknown = [...holes].map(k => {
     const [ux, uy] = k.split(",").map(Number);
@@ -293,7 +308,7 @@ async function go(id) {
     const gone = new Set(removed || []);
     for (const id of Object.keys(seen)) if (gone.has(id)) delete seen[id];
     for (const r of Object.values(seen)) for (const d in r.exits) if (gone.has(r.exits[d])) r.exits[d] = null;
-    seen[room.id] = { x: room.x, y: room.y, exits: room.exits, style: room.style };
+    seen[room.id] = { x: room.x, y: room.y, exits: room.exits, style: room.style, name: room.name };
     // Keep remembered neighbours up to date: if this room has a door to a room we've
     // seen, that room has a door back (it may have been an unbuilt path when we last saw it).
     for (const [d, target] of Object.entries(room.exits)) {
