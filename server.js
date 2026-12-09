@@ -1,6 +1,7 @@
 // Shared maze server: Express + Postgres (or a JSON file when DATABASE_URL isn't set).
 // Run: npm install && npm start   (then open http://localhost:3000)
 const express = require("express");
+const compression = require("compression");
 const path = require("path");
 const crypto = require("crypto");
 const { loadBlocklist, isClean } = require("./filter");
@@ -180,7 +181,10 @@ const app = express();
 // Behind a host's proxy (Render sets RENDER), req.ip must come from the forwarded header,
 // or every visitor would look like the same address and share one rate limit.
 if (process.env.RENDER || process.env.TRUST_PROXY) app.set("trust proxy", 1);
+app.use(compression());
 app.use(express.json({ limit: "10kb" }));
+// three.js (the 3D library) is served from our own server rather than a third-party CDN.
+app.use("/vendor/three", express.static(path.join(__dirname, "node_modules/three/build"), { maxAge: "7d" }));
 app.use(express.static(path.join(__dirname, "public")));
 
 const publicRoom = r => ({ id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, exits: r.exits, style: cleanStyle(r.style) });
