@@ -26,7 +26,7 @@ const BASE_OPTIONS = {
   wall: ["stone", "mossy", "sandstone", "basalt", "brick"],
   floor: ["flagstone", "planks", "dirt", "tiles"],
   light: ["torch", "candles", "crystals", "dark"],
-  feature: ["none", "fountain", "statue", "pillars", "campfire", "table"],
+  feature: ["none", "fountain", "statue", "pillars", "campfire", "table", "staircase"],
   decor: ["barrels", "crates", "chest", "bookshelf", "rug", "banners"],   // pick up to MAX_DECOR
 };
 const MAX_DECOR = 3;
@@ -237,6 +237,25 @@ function previewFor(room) {
 }
 
 app.get("/api/models", (_req, res) => res.json({ models }));
+
+// What a visitor sees from a room's viewing platform: the layout of every room within 2 spaces
+// (walls, doors and unbuilt paths, and each room's look, but no names, text or room ids).
+app.get("/api/rooms/:id/vista", (req, res) => {
+  const room = db.rooms[req.params.id];
+  if (!room) return res.status(404).json({ error: "That room doesn't exist." });
+  if (cleanStyle(room.style).feature !== "staircase") return res.status(403).json({ error: "This room has no viewing platform." });
+  const RADIUS = 2, cells = [];
+  for (let dy = -RADIUS; dy <= RADIUS; dy++) {
+    for (let dx = -RADIUS; dx <= RADIUS; dx++) {
+      const r = byPos.get(key(room.x + dx, room.y + dy));
+      if (!r) continue;
+      const exits = {};
+      for (const [d, target] of Object.entries(r.exits)) exits[d] = target === null ? "unbuilt" : "door";
+      cells.push({ dx, dy, exits, style: cleanStyle(r.style) });
+    }
+  }
+  res.json({ radius: RADIUS, cells });
+});
 
 app.get("/api/start", (_req, res) => res.json({ id: db.start }));
 
