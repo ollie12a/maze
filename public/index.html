@@ -22,6 +22,10 @@
   .panels { display: grid; grid-template-columns: 1fr; gap: 2rem; align-items: start; }
   @media (min-width: 48rem) { .panels { grid-template-columns: 24rem 1fr; } }
   .panels .mapwrap { margin-top: 0; }
+  /* With the 3D view the character does the walking. The door buttons stay for screen readers and keyboard-only
+     visitors: hidden until focused. Without 3D they remain the way to move around. */
+  body.has3d .compass:not(:focus-within) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  body.has3d .panels { grid-template-columns: 1fr; }
   .mapwrap { margin-top: 2rem; }
   .mapwrap h2 { font: 1.1rem var(--serif); margin: 0 0 .5rem; }
   #map { width: min(100%, 20rem); height: auto; display: block; border: 2px solid var(--line); border-radius: 2px; }
@@ -82,7 +86,7 @@
   <h1 id="name">Loading…</h1>
   <div id="stage" class="stage" role="img" aria-label="The room" hidden></div>
   <svg id="scene" viewBox="0 0 600 160" role="img" aria-label="The room"></svg>
-  <p class="legend" id="hint" hidden style="margin: 0 0 1.5rem">Walk with the arrow keys or WASD, or click where you want to go. Walk through a doorway to enter the next room; a boarded-up doorway means you can build there. The door buttons below do the same.</p>
+  <p class="legend" id="hint" hidden style="margin: 0 0 1.5rem">Walk with the arrow keys or WASD, or click where you want to go. Walk or click through a doorway to enter the next room; a boarded-up doorway means you can build there. If there is a spiral staircase, climb it for a view of the rooms around you.</p>
   <p class="desc" id="desc"></p>
   <div class="panels">
   <nav class="compass" id="compass" aria-label="Exits"></nav>
@@ -144,7 +148,7 @@ const LIGHTS = {
   dark:     { label: "Darkness",         glow: "#ffffff", dim: 0.6,  floor: "#6e675a" },
 };
 const FLOORS = { flagstone: "Flagstones", planks: "Wooden planks", dirt: "Packed earth", tiles: "Chequered tiles" };
-const FEATURES = { none: "Nothing", fountain: "Fountain", statue: "Statue", pillars: "Pillars", campfire: "Campfire", table: "Feast table" };
+const FEATURES = { none: "Nothing", fountain: "Fountain", statue: "Statue", pillars: "Pillars", campfire: "Campfire", table: "Feast table", staircase: "Spiral staircase to a viewing platform" };
 const DECOR = { barrels: "Barrels", crates: "Crates", chest: "Chest", bookshelf: "Bookshelf", rug: "Rug", banners: "Banners" };
 const MAX_DECOR = 3;
 
@@ -464,9 +468,11 @@ function readStyle() {
 // The preview is a real 3D copy of the room when 3D works, otherwise the flat picture
 function updatePreview() {
   const style = readStyle();
-  if (previewView) previewView.setRoom({ exits: { south: "preview" }, style }, {});
+  if (previewView) previewView.setRoom({ name: $("rname").value.trim() || "Your new room", exits: { south: "preview" }, style }, {});
   else renderScene($("previewScene"), style, "p");
 }
+let nameTimer = null;
+$("rname").addEventListener("input", () => { clearTimeout(nameTimer); nameTimer = setTimeout(updatePreview, 250); });
 function initDesign() {
   $("designGroups").replaceChildren(
     group("wall", "Walls", WALLS, true), group("floor", "Floor", FLOORS), group("light", "Lighting", LIGHTS),
@@ -507,8 +513,9 @@ try {
       walls: WALLS, lights: LIGHTS, models: MODELS,
       onExit: (dir, id) => go(id, { enterFrom: OPPOSITE[dir] }),
       onUnbuilt: dir => openBuilder(dir),
+      getVista: () => api("/api/rooms/" + encodeURIComponent(current.id) + "/vista"),
     });
-    $("stage").hidden = false; $("scene").style.display = "none"; $("hint").hidden = false;
+    $("stage").hidden = false; $("scene").style.display = "none"; $("hint").hidden = false; document.body.classList.add("has3d");
     // a second, non-interactive copy of the room for the build form's live preview
     previewView = new RoomView($("previewStage"), { walls: WALLS, lights: LIGHTS, models: MODELS, preview: true });
     previewView.setActive(false);

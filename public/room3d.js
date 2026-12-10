@@ -24,6 +24,15 @@ const OUT = { north: [0, -1], south: [0, 1], east: [1, 0], west: [-1, 0] };
 const SIDES = Object.keys(OUT);
 const UNBUILT_STOP = HALF - 0.45;   // you stop here, in front of an unbuilt doorway
 const CORRIDOR_END = HALF + T + CORRIDOR - 0.6;
+// Spiral staircase: climbs 1.25 turns around a central column to a platform
+const STAIR_R = 1.15, STAIR_TURNS = 1.25, STAIR_BASE_Y = 0.15, STAIR_TOP_Y = 3.28, FOOT_R = 1.95, CLIMB_TIME = 3.4;
+function stairPose(t) { // where the character is, t = 0 at the foot of the stairs and 1 at the top
+  const A = 0.1, B = 0.92;
+  if (t < A) { const k = t / A; return { x: 0, z: FOOT_R + (STAIR_R - FOOT_R) * k, y: STAIR_BASE_Y * k }; }
+  const u = Math.min(1, (t - A) / (B - A)), th = u * STAIR_TURNS * Math.PI * 2;
+  const r = t > B ? STAIR_R + (0.55 - STAIR_R) * ((t - B) / (1 - B)) : STAIR_R;
+  return { x: Math.sin(th) * r, z: Math.cos(th) * r, y: STAIR_BASE_Y + u * (STAIR_TOP_Y - STAIR_BASE_Y) };
+}
 
 // ---- small helpers -------------------------------------------------------------------------
 function rng(seed) { // tiny seeded random generator so textures look the same every time
@@ -138,17 +147,38 @@ function glowTexture() {
   const t = share(new THREE.CanvasTexture(c)); t.colorSpace = THREE.SRGBColorSpace;
   cache.set("glow", t); return t;
 }
-function labelSprite(text) {
+function labelSprite(text, wide = 1.9) {
   const c = document.createElement("canvas"); c.width = 512; c.height = 128;
   const g = c.getContext("2d");
   g.fillStyle = "rgba(20,16,10,.78)"; g.beginPath(); g.roundRect(8, 16, 496, 96, 20); g.fill();
   g.strokeStyle = "#e0a043"; g.lineWidth = 5; g.stroke();
-  g.fillStyle = "#ffcf7a"; g.font = "bold 46px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillStyle = "#ffcf7a"; g.textAlign = "center"; g.textBaseline = "middle";
+  let size = 46; do { g.font = `bold ${size}px system-ui, sans-serif`; } while (g.measureText(text).width > 450 && (size -= 2) > 20);
   g.fillText(text, 256, 66);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false }));
-  s.scale.set(1.9, 0.48, 1);
+  s.scale.set(wide, wide * 0.25, 1);
   return s;
+}
+// The room's name, on a wooden plaque above the back doorway
+function plaque(name) {
+  const W = 1024, H = 176, c = document.createElement("canvas"); c.width = W; c.height = H;
+  const g = c.getContext("2d");
+  g.fillStyle = "#3b2a1a"; g.fillRect(0, 0, W, H);
+  g.strokeStyle = "#d4a640"; g.lineWidth = 8; g.strokeRect(12, 12, W - 24, H - 24);
+  g.strokeStyle = "rgba(212,166,64,.45)"; g.lineWidth = 2; g.strokeRect(26, 26, W - 52, H - 52);
+  g.fillStyle = "#ffdf9a"; g.textAlign = "center"; g.textBaseline = "middle";
+  let text = name.trim(), size = 100;
+  do { g.font = `bold ${size}px Georgia, "Times New Roman", serif`; } while (g.measureText(text).width > W - 110 && (size -= 4) > 40);
+  while (g.measureText(text).width > W - 110 && text.length > 4) text = text.slice(0, -2).trimEnd() + "\u2026";
+  g.fillText(text, W / 2, H / 2 + 5);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+  const grp = new THREE.Group();
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(3.14, 0.66, 0.08), std(0x5a3b22)); grp.add(frame);
+  const face = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 3.0 * H / W), new THREE.MeshBasicMaterial({ map: tex, color: 0xe6e6e6 }));
+  face.position.z = 0.045; grp.add(face);
+  grp.position.set(0, 3.62, -HALF + 0.07);
+  return grp;
 }
 
 // A box whose texture coordinates follow its size, so bricks stay the same size on every wall
@@ -200,6 +230,17 @@ function fitModel(source, entry) {
   return { holder, radius: entry.radius || Math.max(size.x, size.z) * s / 2 * 0.9 };
 }
 
+function disposeTree(root) {
+  root.traverse(o => {
+    if (o.geometry && !keep.has(o.geometry)) o.geometry.dispose();
+    for (const m of [].concat(o.material || [])) {
+      if (shared.has(m)) continue;
+      if (m.map && !shared.has(m.map)) m.map.dispose();
+      if (m.dispose) m.dispose();
+    }
+  });
+}
+
 // ---- the hero ------------------------------------------------------------------------------
 function makeHero() {
   const root = new THREE.Group();
@@ -233,6 +274,7 @@ function makeHero() {
 function buildRoom(room, palettes) {
   const style = room.style, wallMat = palettes.walls[style.wall];
   const group = new THREE.Group(), colliders = [], doors = {}, ticks = [];
+  let stairs = null;
   const wt = stoneTextures("wall" + style.wall, wallMat, 11, 64, 32, 1);
   const floorType = style.floor || "flagstone";
   const ft = floorTextures(floorType, style.wall, wallMat);
@@ -244,6 +286,8 @@ function buildRoom(room, palettes) {
   const floorGeo = new THREE.PlaneGeometry(HALF * 2, HALF * 2);
   floorGeo.attributes.uv.array.forEach((v, i, a) => { a[i] = v * HALF * 2 / 4; });
   const floor = new THREE.Mesh(floorGeo, floorMat); floor.rotation.x = -Math.PI / 2; group.add(floor);
+
+  if (room.name) group.add(plaque(room.name));
 
   // Walls, door frames and what lies beyond each doorway
   for (const side of SIDES) {
@@ -273,7 +317,7 @@ function buildRoom(room, palettes) {
     const ch = side === "south" ? FRONT_H : 3.2;
     const hitH = Math.min(h, DOOR_H);
     const hit = new THREE.Mesh(new THREE.PlaneGeometry(DOOR_W + 0.6, hitH + 0.4),
-      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
     hit.position.set(0, hitH / 2, -0.15); hit.userData.dir = side; g.add(hit);
 
     if (state === "built") {
@@ -411,6 +455,42 @@ function buildRoom(room, palettes) {
     mk(new THREE.CylinderGeometry(0.06, 0.07, 0.3, 10), share(std(0xefe6d0, { roughness: 0.6 })), 0.2, 1.13, -0.1);
     addFlame(0.2, 1.4, -0.1, 0.4, 0xffd98a, 10, 9);
     colliders.push({ x: -0.5, z: 0, r: 0.85 }, { x: 0.5, z: 0, r: 0.85 });
+  } else if (style.feature === "staircase") {
+    const N = 18, plank = share(std(0x7a5230));
+    mk(new THREE.CylinderGeometry(0.28, 0.3, 3.3, 16), grey, 0, 1.65, 0);
+    for (let i = 0; i < N; i++) {
+      const u = i / (N - 1), th = u * STAIR_TURNS * Math.PI * 2, y = STAIR_BASE_Y + u * (STAIR_TOP_Y - STAIR_BASE_Y);
+      const step = mk(new THREE.BoxGeometry(1.3, 0.12, 0.62), plank, Math.sin(th) * 0.93, y - 0.06, Math.cos(th) * 0.93);
+      step.rotation.y = th - Math.PI / 2;
+    }
+    // the platform at the top, with a railing that leaves a gap where the stairs arrive
+    const platMat = new THREE.MeshStandardMaterial({ color: 0x6a4a2a, roughness: 0.85, transparent: true });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0x8a6238, roughness: 0.8, transparent: true });
+    mk(new THREE.CylinderGeometry(1.55, 1.55, 0.16, 28), platMat, 0, STAIR_TOP_Y - 0.08, 0);
+    const gapAt = STAIR_TURNS * Math.PI * 2, posts = 16, angDiff = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+    const pts = [];
+    for (let k = 0; k < posts; k++) {
+      const a = k / posts * Math.PI * 2, open = angDiff(a, gapAt) < 0.5;
+      pts.push(open ? null : [Math.sin(a) * 1.48, Math.cos(a) * 1.48]);
+      if (!open) mk(new THREE.CylinderGeometry(0.03, 0.03, 0.65, 6), railMat, Math.sin(a) * 1.48, STAIR_TOP_Y + 0.32, Math.cos(a) * 1.48);
+    }
+    for (let k = 0; k < posts; k++) {
+      const p = pts[k], q = pts[(k + 1) % posts]; if (!p || !q) continue;
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      const rail = mk(new THREE.BoxGeometry(len, 0.05, 0.05), railMat, (p[0] + q[0]) / 2, STAIR_TOP_Y + 0.65, (p[1] + q[1]) / 2);
+      rail.rotation.y = -Math.atan2(q[1] - p[1], q[0] - p[0]);
+    }
+    const hit = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 1.65, 3.4, 16),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+    hit.position.y = 1.7; group.add(hit);
+    const sign = labelSprite("Climb to the viewing platform", 2.7); sign.position.set(0, 2.3, FOOT_R + 0.2); group.add(sign);
+    colliders.push({ x: 0, z: 0, r: 1.6 });
+    stairs = { hit };
+    // see-through platform when the character is behind it, so they don't vanish from view
+    ticks.push((t, view) => {
+      const behind = view && view.heroY < 2 && view.pos.z < 0.5 && Math.abs(view.pos.x) < 2.6;
+      for (const m of [platMat, railMat]) m.opacity += ((behind ? 0.3 : 1) - m.opacity) * 0.2;
+    });
   } else if (palettes.models && palettes.models.get(style.feature)) {
     const entry = palettes.models.get(style.feature);
     placeModel(entry, 0, 0, 0, { height: 1.8, ...entry });
@@ -492,7 +572,70 @@ function buildRoom(room, palettes) {
     }
   }
 
-  return { group, colliders, doors, ticks, ambient, lantern: style.light === "dark" ? 24 : 3, lightColor: L.glow };
+  return { group, colliders, doors, ticks, stairs, ambient, lantern: style.light === "dark" ? 24 : 3, lightColor: L.glow };
+}
+
+
+// ---- the view from the viewing platform: a small 3D model of the rooms around this one --------
+function buildVista(data, palettes) {
+  const group = new THREE.Group(), ticks = [];
+  const C = 2.7, S = 2.2, WH = 0.75, WT = 0.14, GAP = 0.9, R = data.radius || 2;
+  const at = (dx, dy) => [dx * C, -dy * C]; // north is up the screen
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(C * (2 * R + 1) + 2, C * (2 * R + 1) + 2), new THREE.MeshBasicMaterial({ color: 0x0d1214 }));
+  ground.rotation.x = -Math.PI / 2; ground.position.y = -0.03; group.add(ground);
+  const empty = new THREE.MeshBasicMaterial({ color: 0x1a2226 });
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+    const [x, z] = at(dx, dy), m = new THREE.Mesh(new THREE.PlaneGeometry(S, S), empty);
+    m.rotation.x = -Math.PI / 2; m.position.set(x, -0.01, z); group.add(m);
+  }
+  const mats = new Map();
+  const mat = style => {
+    const id = style.wall + "/" + (style.floor || "flagstone");
+    if (mats.has(id)) return mats.get(id);
+    const wm = palettes.walls[style.wall], wt = stoneTextures("wall" + style.wall, wm, 11, 64, 32, 1), ft = floorTextures(style.floor || "flagstone", style.wall, wm);
+    const out = { wall: share(new THREE.MeshStandardMaterial({ map: wt.map, bumpMap: wt.bump, bumpScale: 3, roughness: 0.95 })),
+                  floor: share(new THREE.MeshStandardMaterial({ map: ft.map, roughness: 0.9 })) };
+    mats.set(id, out); return out;
+  };
+  const amber = new THREE.MeshBasicMaterial({ color: 0xffa726, transparent: true, opacity: 0.6, depthWrite: false });
+  const strip = new THREE.MeshStandardMaterial({ color: 0x9a8b6b, roughness: 0.9 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x777a7d, roughness: 0.9 });
+  ticks.push(t => { amber.opacity = 0.45 + 0.2 * Math.sin(t * 2.4); });
+
+  for (const cell of data.cells) {
+    const [x, z] = at(cell.dx, cell.dy), m = mat(cell.style), tile = new THREE.Group(); tile.position.set(x, 0, z); group.add(tile);
+    const fg = new THREE.PlaneGeometry(S, S); fg.attributes.uv.array.forEach((v, i, a) => { a[i] = v * 0.6; });
+    const floor = new THREE.Mesh(fg, m.floor); floor.rotation.x = -Math.PI / 2; tile.add(floor);
+    for (const dir of SIDES) {
+      const state = cell.exits[dir], horiz = dir === "north" || dir === "south", sign = (dir === "north" || dir === "west") ? -1 : 1;
+      const piece = (len, along) => { const b = block(horiz ? len : WT, WH, horiz ? WT : len, m.wall, 2); b.position.set(horiz ? along : sign * S / 2, WH / 2, horiz ? sign * S / 2 : along); tile.add(b); };
+      const full = S + WT;
+      if (!state) { piece(full, 0); continue; }
+      const seg = (full - GAP) / 2; piece(seg, -(GAP / 2 + seg / 2)); piece(seg, GAP / 2 + seg / 2);
+      const L = (C - S) / 2 + 0.05, dist = S / 2 + L / 2 - 0.02;
+      const s = new THREE.Mesh(new THREE.BoxGeometry(horiz ? GAP : L, 0.05, horiz ? L : GAP), state === "unbuilt" ? amber : strip);
+      s.position.set(horiz ? 0 : sign * dist, 0.02, horiz ? sign * dist : 0); tile.add(s);
+      if (state === "unbuilt") { const plug = new THREE.Mesh(new THREE.BoxGeometry(horiz ? GAP : 0.08, WH * 0.8, horiz ? 0.08 : GAP), amber);
+        plug.position.set(horiz ? 0 : sign * S / 2, WH * 0.4, horiz ? sign * S / 2 : 0); tile.add(plug); }
+    }
+    const L = palettes.lights[cell.style.light];
+    if (L && cell.style.light !== "dark") {
+      const g = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: new THREE.Color(L.glow), blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, opacity: 0.4 }));
+      g.position.y = 0.45; g.scale.set(1.25, 1.25, 1); tile.add(g);
+    }
+    if (cell.style.feature === "staircase") { // other viewing platforms show up as a little tower
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 1.1, 10), dark); col.position.y = 0.55; tile.add(col);
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.08, 16), dark); top.position.y = 1.1; tile.add(top);
+    }
+    if (cell.dx === 0 && cell.dy === 0) { // here
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(1.2, 0.06, 8, 40), new THREE.MeshBasicMaterial({ color: 0xffb54a }));
+      ring.rotation.x = Math.PI / 2; ring.position.y = 0.08; tile.add(ring);
+      ticks.push(t => { ring.scale.setScalar(1 + 0.04 * Math.sin(t * 3)); });
+      const me = makeHero(); me.root.scale.setScalar(0.55); me.root.position.set(0, 0.08, 0.1); me.lantern.intensity = 0; me.blob.visible = false; tile.add(me.root);
+    }
+  }
+  const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(-6, 14, 8); group.add(sun);
+  return { group, ticks };
 }
 
 // ---- the view ------------------------------------------------------------------------------
@@ -502,8 +645,8 @@ export class RoomView {
     catch { return false; }
   }
 
-  constructor(container, { walls, lights, models = [], onExit, onUnbuilt, preview = false }) {
-    this.container = container; this.palettes = { walls, lights, models: new Map(models.map(m => [m.key, m])) }; this.preview = preview; this.onExit = onExit; this.onUnbuilt = onUnbuilt;
+  constructor(container, { walls, lights, models = [], onExit, onUnbuilt, getVista, preview = false }) {
+    this.container = container; this.palettes = { walls, lights, models: new Map(models.map(m => [m.key, m])) }; this.preview = preview; this.onExit = onExit; this.onUnbuilt = onUnbuilt; this.getVista = getVista;
     this.reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
@@ -513,6 +656,14 @@ export class RoomView {
     this.fade = document.createElement("div");
     this.fade.style.cssText = "position:absolute;inset:0;background:#0b0f10;opacity:1;transition:opacity .24s ease;pointer-events:none";
     container.append(this.fade);
+    // The bar shown while looking out from the viewing platform
+    this.vistaUI = document.createElement("div");
+    this.vistaUI.style.cssText = "position:absolute;left:0;right:0;top:0;display:none;align-items:center;justify-content:space-between;gap:.75rem;padding:.6rem .8rem;background:linear-gradient(rgba(0,0,0,.75),rgba(0,0,0,0));color:#ffe2a8;font:600 .95rem system-ui,sans-serif";
+    this.vistaText = document.createElement("span");
+    this.vistaBtn = document.createElement("button"); this.vistaBtn.type = "button"; this.vistaBtn.textContent = "Climb down";
+    this.vistaBtn.style.cssText = "font:600 .9rem system-ui,sans-serif;padding:.4rem .9rem;border:2px solid #ffe2a8;background:#1c1308;color:#ffe2a8;border-radius:2px;cursor:pointer";
+    this.vistaBtn.onclick = () => this.exitVista();
+    this.vistaUI.append(this.vistaText, this.vistaBtn); container.append(this.vistaUI);
 
     this.scene = new THREE.Scene(); this.scene.background = new THREE.Color(0x0b0f10);
     this.camera = new THREE.PerspectiveCamera(37, 4 / 3, 0.1, 80);
@@ -520,6 +671,7 @@ export class RoomView {
     this.hero = makeHero(); this.scene.add(this.hero.root, this.hero.blob);
     this.room = null; this.held = new Set(); this.inputOn = !preview; this.busy = false; this.enterTime = 0;
     this.mode = "free"; this.path = []; this.armed = true; this.facing = 0; this.walkPhase = 0;
+    this.heroY = 0; this.stairT = 0; this.armedStairs = true; this.vista = null; this.vistaReady = false; this.vistaExiting = false;
     this.pos = { x: 0, z: 3.4 }; this.dollyStart = 0; this.t = 0; this.fadedOut = true;
     this.raycaster = new THREE.Raycaster(); this.floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
@@ -548,7 +700,8 @@ export class RoomView {
   // ---- input ----
   key(e, down) {
     const map = { arrowup: "n", w: "n", arrowdown: "s", s: "s", arrowleft: "w", a: "w", arrowright: "e", d: "e" };
-    const k = map[e.key.toLowerCase()];
+    const name = e.key.toLowerCase(), k = map[name];
+    if (down && this.mode === "vista" && (k || name === "escape")) { e.preventDefault(); this.exitVista(); return; }
     if (!k) return;
     if (!down) { this.held.delete(k); return; }
     if (!this.inputOn || e.ctrlKey || e.metaKey || e.altKey || (e.target.closest && e.target.closest("input,textarea,select"))) return;
@@ -566,14 +719,26 @@ export class RoomView {
     const hits = this.raycaster.intersectObjects(Object.values(this.room.doors).map(d => d.hit), false);
     return hits.length ? hits[0].object.userData.dir : null;
   }
-  hover(e) { this.renderer.domElement.style.cursor = this.doorAt(e) ? "pointer" : "default"; }
+  stairsAt(e) {
+    if (!this.room || !this.room.stairs) return false;
+    this.pointer(e);
+    return this.raycaster.intersectObject(this.room.stairs.hit, false).length > 0;
+  }
+  hover(e) { this.renderer.domElement.style.cursor = (this.doorAt(e) || this.stairsAt(e)) ? "pointer" : "default"; }
   click(e) {
     if (!this.inputOn || this.mode !== "free" || !this.room) return;
     const dir = this.doorAt(e);
     if (dir) return this.walkToDoor(dir);
+    if (this.stairsAt(e)) return this.walkToStairs();
     this.pointer(e);
     const p = new THREE.Vector3();
     if (!this.raycaster.ray.intersectPlane(this.floorPlane, p)) return;
+    // Clicked in the dark passage beyond a doorway (the ray lands on the floor outside the wall)? Go through it.
+    for (const side of SIDES) {
+      if (!this.room.doors[side]) continue;
+      const [ox, oz] = OUT[side], depth = p.x * ox + p.z * oz, lat = p.x * Math.abs(oz) + p.z * Math.abs(ox);
+      if (depth > HALF - 0.6 && Math.abs(lat) < DOOR_W / 2 + 0.5) return this.walkToDoor(side);
+    }
     const lim = HALF - R - 0.1;
     this.goTo([Math.max(-lim, Math.min(lim, p.x)), Math.max(-lim, Math.min(lim, p.z))]);
   }
@@ -610,6 +775,48 @@ export class RoomView {
     this.path = (depthNow > HALF - 1.3 && Math.abs(lat) < LANE) ? [final] : [...this.plan([this.pos.x, this.pos.z], front), final];
   }
 
+  walkToStairs() {
+    if (!this.room || !this.room.stairs || this.mode !== "free" || !this.inputOn) return;
+    this.path = this.plan([this.pos.x, this.pos.z], [0, FOOT_R]);
+  }
+  startClimb() { this.mode = "climb"; this.stairT = 0; this.path = []; }
+  climb(dt) { // the character follows the spiral up (or down), no collisions needed
+    const dir = this.mode === "climb" ? 1 : -1, prev = stairPose(this.stairT);
+    this.stairT = Math.max(0, Math.min(1, this.stairT + dir * dt / CLIMB_TIME));
+    const p = stairPose(this.stairT), dx = p.x - prev.x, dz = p.z - prev.z;
+    this.pos.x = p.x; this.pos.z = p.z; this.heroY = p.y; this.speed = 2.6;
+    if (Math.hypot(dx, dz) > 1e-5) { let d = Math.atan2(dx, dz) - this.facing; d = Math.atan2(Math.sin(d), Math.cos(d)); this.facing += d * Math.min(1, dt * 12); }
+    if (dir > 0 && this.stairT >= 1) this.enterVista();
+    if (dir < 0 && this.stairT <= 0) { this.mode = "free"; this.heroY = 0; this.armedStairs = false; this.speed = 0; }
+  }
+  enterVista() {
+    this.mode = "vista"; this.speed = 0; this.vistaExiting = false;
+    const token = this.vistaToken = {};
+    const stale = () => this.vistaToken !== token || this.mode !== "vista";
+    Promise.resolve(this.getVista && this.getVista()).then(data => {
+      if (stale()) return;
+      if (!data || !data.cells) throw new Error("no view");
+      return this.fadeOut().then(() => {
+        if (stale()) return;
+        this.vista = buildVista(data, this.palettes); this.scene.add(this.vista.group);
+        this.room.group.visible = false; this.hemi.intensity = 1.1; this.vistaReady = true;
+        this.vistaText.textContent = "From the viewing platform you can see 2 rooms in every direction. Amber marks paths nobody has built yet.";
+        this.vistaUI.style.display = "flex";
+        this.fadeIn();
+      });
+    }).catch(() => { if (!stale()) this.exitVista(); });
+  }
+  exitVista() {
+    if (this.mode !== "vista" || this.vistaExiting) return;
+    this.vistaExiting = true; this.vistaToken = null;
+    const finish = () => {
+      if (this.vista) { this.scene.remove(this.vista.group); disposeTree(this.vista.group); this.vista = null; }
+      this.room.group.visible = true; this.hemi.intensity = this.room.ambient; this.vistaReady = false;
+      this.vistaUI.style.display = "none"; this.vistaExiting = false; this.mode = "descend"; this.fadeIn();
+    };
+    if (this.vista) this.fadeOut().then(finish); else finish();
+  }
+
   // ---- called by the page ----
   fadeOut() {
     if (this.fadedOut) return Promise.resolve();
@@ -628,13 +835,10 @@ export class RoomView {
   }
 
   setRoom(room, { enterFrom } = {}) {
-    if (this.room) {
-      this.scene.remove(this.room.group);
-      this.room.group.traverse(o => {
-        if (o.geometry && !keep.has(o.geometry)) o.geometry.dispose();
-        for (const m of [].concat(o.material || [])) if (!shared.has(m) && m.dispose) m.dispose();
-      });
-    }
+    if (this.vista) { this.scene.remove(this.vista.group); disposeTree(this.vista.group); this.vista = null; }
+    this.vistaReady = false; this.vistaExiting = false; this.vistaToken = null; this.vistaUI.style.display = "none";
+    this.heroY = 0; this.stairT = 0; this.armedStairs = true;
+    if (this.room) { this.scene.remove(this.room.group); disposeTree(this.room.group); }
     this.data = room;
     this.room = buildRoom(room, this.palettes); this.scene.add(this.room.group);
     this.hemi.intensity = this.room.ambient;
@@ -659,12 +863,15 @@ export class RoomView {
     const now = performance.now(), dt = Math.min((now - this.last) / 1000, 0.05); this.last = now; this.t += dt;
     if (!this.room) { this.renderer.render(this.scene, this.camera); return; }
     this.move(dt);
-    for (const tick of this.room.ticks) tick(this.t);
+    for (const tick of this.room.ticks) tick(this.t, this);
+    if (this.vista) for (const tick of this.vista.ticks) tick(this.t);
     this.animateHero(dt); this.placeCamera();
     this.renderer.render(this.scene, this.camera);
   }
 
   move(dt) {
+    if (this.mode === "climb" || this.mode === "descend") { this.climb(dt); return; }
+    if (this.mode === "vista") { this.speed = 0; return; }
     let mx = 0, mz = 0;
     if (this.mode === "leave") { mx = this.leave[0]; mz = this.leave[1]; }
     else if (this.mode === "wait") { /* standing at an unbuilt door */ }
@@ -694,7 +901,14 @@ export class RoomView {
       diff = Math.atan2(Math.sin(diff), Math.cos(diff)); this.facing += diff * Math.min(1, dt * 14);
     }
     this.speed = Math.hypot(this.pos.x - before.x, this.pos.z - before.z) / (dt || 1);
-    if (this.mode === "free") this.checkDoors();
+    if (this.mode === "free") {
+      this.checkDoors();
+      if (this.room.stairs && !this.preview) {
+        const d = Math.hypot(this.pos.x, this.pos.z - FOOT_R);
+        if (this.armedStairs && this.mode === "free" && d < 0.5) this.startClimb();
+        else if (!this.armedStairs && d > 1.3) this.armedStairs = true;
+      }
+    }
   }
 
   resolve(x, z) {
@@ -736,11 +950,17 @@ export class RoomView {
     h.armL.rotation.x = -sw * 0.65 * k; h.armR.rotation.x = sw * 0.65 * k;
     const bob = moving ? Math.abs(Math.cos(this.walkPhase)) * 0.06 : Math.sin(this.t * 2) * 0.012;
     h.body.position.y = bob;
-    h.root.position.set(this.pos.x, 0, this.pos.z); h.root.rotation.y = this.facing;
+    const shown = !this.preview && !this.vistaReady;
+    h.root.visible = shown; h.blob.visible = shown && this.heroY < 0.05;
+    h.root.position.set(this.pos.x, this.heroY, this.pos.z); h.root.rotation.y = this.facing;
     h.blob.position.set(this.pos.x, 0.02, this.pos.z); h.blob.scale.setScalar(1 - bob * 1.2);
   }
 
   placeCamera() {
+    if (this.vistaReady) { // looking out from the platform: a bird's-eye view of the rooms around us
+      const k = Math.max(1, 1.5 / this.camera.aspect);
+      this.camera.position.set(0, 21 * k, 8.5 * k); this.camera.lookAt(0, 0, 0.4); return;
+    }
     const u = Math.min(1, (this.t - this.dollyStart) / 1.1), e = 1 - Math.pow(1 - u, 3);
     const px = this.preview ? Math.sin(this.t * 0.35) * 1.4 : this.pos.x * 0.06, pz = this.preview ? 0 : this.pos.z * 0.04;
     const k = Math.max(1, 1.5 / this.camera.aspect); // pull back on narrow screens so the whole room still fits
