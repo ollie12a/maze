@@ -1,5 +1,6 @@
 // Shared maze server: Express + Postgres (or a JSON file when DATABASE_URL isn't set).
 // Run: npm install && npm start   (then open http://localhost:3000)
+const fs = require("fs");
 const express = require("express");
 const compression = require("compression");
 const path = require("path");
@@ -20,19 +21,46 @@ const BUILDS_PER_HOUR = 10; // per IP
 const MIN_OPEN = Number(process.env.MIN_OPEN) || 5;
 // Set ADMIN_PASSWORD in your host's environment settings to turn on /admin.html. Unset = admin is off.
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
-// Visitors pick cosmetic design options from fixed lists. Keep these keys in sync with index.html.
-const STYLE_OPTIONS = {
+// Visitors pick cosmetic design options from fixed lists. Keep the built-in keys in sync with index.html.
+const BASE_OPTIONS = {
   wall: ["stone", "mossy", "sandstone", "basalt", "brick"],
+  floor: ["flagstone", "planks", "dirt", "tiles"],
   light: ["torch", "candles", "crystals", "dark"],
-  feature: ["none", "fountain", "statue", "pillars"],
+  feature: ["none", "fountain", "statue", "pillars", "campfire", "table"],
+  decor: ["barrels", "crates", "chest", "bookshelf", "rug", "banners"],   // pick up to MAX_DECOR
 };
-const DEFAULT_STYLE = { wall: "stone", light: "torch", feature: "none" };
-// Anything that isn't on the lists (or is missing, e.g. rooms built before styles existed) falls back to the default.
+const MAX_DECOR = 3;
+const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [] };
+
+// Optional 3D models: files in public/models listed in public/models/catalog.json.
+// An entry only counts if its .glb file is really there, so a half-finished catalog can't break anything.
+const MODELS_DIR = path.join(__dirname, "public", "models");
+function loadModels() {
+  try {
+    const list = JSON.parse(fs.readFileSync(path.join(MODELS_DIR, "catalog.json"), "utf8"));
+    const taken = new Set([...BASE_OPTIONS.feature, ...BASE_OPTIONS.decor]);
+    return list.filter(m => m && /^[a-z0-9-]{1,40}$/.test(m.key) && !taken.has(m.key) &&
+      (m.slot === "decor" || m.slot === "center") && typeof m.file === "string" && /^[\w.-]+\.glb$/i.test(m.file) &&
+      fs.existsSync(path.join(MODELS_DIR, m.file)))
+      .map(m => ({ key: m.key, label: String(m.label || m.key).slice(0, 40), file: m.file, slot: m.slot,
+        height: Number(m.height) || undefined, rotate: Number(m.rotate) || undefined, radius: Number(m.radius) || undefined,
+        yOffset: Number(m.yOffset) || undefined, credit: m.credit || null }));
+  } catch { return []; }
+}
+const models = loadModels();
+function styleOptions() {
+  return {
+    ...BASE_OPTIONS,
+    feature: [...BASE_OPTIONS.feature, ...models.filter(m => m.slot === "center").map(m => m.key)],
+    decor: [...BASE_OPTIONS.decor, ...models.filter(m => m.slot === "decor").map(m => m.key)],
+  };
+}
+// Anything that isn't on the lists (or is missing, e.g. rooms built before an option existed) falls back to the default.
 function cleanStyle(s) {
-  const out = {};
-  for (const k of Object.keys(STYLE_OPTIONS)) {
-    out[k] = s && STYLE_OPTIONS[k].includes(s[k]) ? s[k] : DEFAULT_STYLE[k];
-  }
+  const opts = styleOptions(), out = {};
+  for (const k of ["wall", "floor", "light", "feature"]) out[k] = s && opts[k].includes(s[k]) ? s[k] : DEFAULT_STYLE[k];
+  const picked = s && Array.isArray(s.decor) ? s.decor : [];
+  out.decor = [...new Set(picked.filter(d => opts.decor.includes(d)))].slice(0, MAX_DECOR);
   return out;
 }
 const blocklist = loadBlocklist(path.join(__dirname, "blocklist.txt"));
@@ -49,7 +77,7 @@ function freshMaze() {
     id, x: 0, y: 0, name: "The Entrance",
     description: "A stone hall lit by a single torch. Three archways lead into darkness. Nobody has built anything beyond them yet.",
     exits: { north: null, east: null, west: null },
-    style: { ...DEFAULT_STYLE },
+    style: cleanStyle(null),
     createdAt: Date.now()
   } } };
 }
@@ -185,6 +213,7 @@ app.use(compression());
 app.use(express.json({ limit: "10kb" }));
 // three.js (the 3D library) is served from our own server rather than a third-party CDN.
 app.use("/vendor/three", express.static(path.join(__dirname, "node_modules/three/build"), { maxAge: "7d" }));
+app.use("/vendor/three-addons", express.static(path.join(__dirname, "node_modules/three/examples/jsm"), { maxAge: "7d" })); // model loaders
 app.use(express.static(path.join(__dirname, "public")));
 
 const publicRoom = r => ({ id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, exits: r.exits, style: cleanStyle(r.style) });
@@ -206,6 +235,8 @@ function previewFor(room) {
   }
   return preview;
 }
+
+app.get("/api/models", (_req, res) => res.json({ models }));
 
 app.get("/api/start", (_req, res) => res.json({ id: db.start }));
 
@@ -279,7 +310,7 @@ app.get("/api/admin/rooms", requireAdmin, (_req, res) => {
     id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, style: cleanStyle(r.style),
     createdAt: r.createdAt, isStart: r.id === db.start
   }));
-  res.json({ rooms, growthPoints: growthPoints(), options: STYLE_OPTIONS, limits: LIMITS, storage: store.kind });
+  res.json({ rooms, growthPoints: growthPoints(), options: styleOptions(), maxDecor: MAX_DECOR, limits: LIMITS, storage: store.kind });
 });
 
 // Replace what a room says with a neutral message, but keep the room in place.
