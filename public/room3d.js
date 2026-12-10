@@ -2,8 +2,9 @@
 // around it. Doors are real gaps in the walls; walking through one tells the page to change rooms.
 //
 // The page talks to this file through RoomView:
-//   new RoomView(container, { walls, lights, onExit(dir, roomId), onUnbuilt(dir) })  (onExit is called when the
-//   character walks through a door that leads to a built room)
+//   new RoomView(container, { walls, lights, models, onExit(dir, roomId), onUnbuilt(dir), preview })
+//   (onExit is called when the character walks through a door that leads to a built room;
+//    preview: true makes a non-interactive copy used for the build form)
 //   view.setRoom(room, { enterFrom })   draw a room (and walk in through the door you came from)
 //   view.walkToDoor(dir)                send the character to a door (used by the door buttons)
 //   view.fadeOut() / view.setInputEnabled(bool) / view.cancelUnbuilt() / view.cancelBusy()
@@ -42,7 +43,8 @@ function shade(hex, f) {
 function canvas(size) { const c = document.createElement("canvas"); c.width = c.height = size; return c; }
 
 // Textures are made once per material and shared by every room.
-const shared = new Set();
+const shared = new Set();      // materials and textures we must never dispose of
+const keep = new Set();        // geometries that belong to cached models
 const cache = new Map();
 function share(x) { shared.add(x); return x; }
 
@@ -79,6 +81,54 @@ function stoneTextures(key, mat, seed, bw, bh, dark) {
   return out;
 }
 
+function makeTexture(canvasA, canvasB) {
+  const map = new THREE.CanvasTexture(canvasA), bump = canvasB ? new THREE.CanvasTexture(canvasB) : null;
+  for (const t of [map, bump]) if (t) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; share(t); }
+  map.colorSpace = THREE.SRGBColorSpace;
+  return { map, bump };
+}
+
+// Floors: flagstones and chequered tiles borrow the wall's colours; planks and earth are their own thing.
+function floorTextures(type, wallKey, wallMat) {
+  const id = "floor-" + type + (type === "planks" || type === "dirt" ? "" : wallKey);
+  if (cache.has(id)) return cache.get(id);
+  let out;
+  if (type === "flagstone") out = stoneTextures("floor" + wallKey, wallMat, 29, 128, 128, 0.62);
+  else {
+    const S = 512, c = canvas(S), g = c.getContext("2d"), b = canvas(S), bg = b.getContext("2d"), r = rng(type === "planks" ? 5 : type === "dirt" ? 9 : 13);
+    bg.fillStyle = "#808080"; bg.fillRect(0, 0, S, S);
+    if (type === "planks") {
+      const woods = ["#7a5230", "#6b4527", "#85592f", "#6f4a2a"];
+      for (let row = 0; row < 8; row++) {
+        const y = row * 64; let x = -r() * 200;
+        while (x < S) {
+          const w = 150 + r() * 200;
+          g.fillStyle = shade(woods[(r() * 4) | 0], 0.85 + r() * 0.3); g.fillRect(x, y, w, 64);
+          { const n = 150 + (r() * 60 | 0); bg.fillStyle = `rgb(${n},${n},${n})`; } bg.fillRect(x + 1, y + 1, w - 2, 62);
+          g.fillStyle = "#2a1a0e"; g.fillRect(x, y, 3, 64); g.fillRect(x + w - 1, y, 3, 64);
+          x += w;
+        }
+        g.fillStyle = "#2a1a0e"; g.fillRect(0, y, S, 3);
+        for (let i = 0; i < 26; i++) { g.fillStyle = `rgba(30,15,5,${0.06 + r() * 0.08})`; g.fillRect(r() * S, y + 4 + r() * 56, 40 + r() * 120, 1); }
+      }
+    } else if (type === "dirt") {
+      g.fillStyle = "#5b4630"; g.fillRect(0, 0, S, S);
+      for (let i = 0; i < 9000; i++) { g.fillStyle = shade(["#6e5539", "#4a3825", "#7a6244", "#3f301f"][(r() * 4) | 0], 0.9 + r() * 0.2); g.fillRect(r() * S, r() * S, 1 + r() * 4, 1 + r() * 3); }
+      for (let i = 0; i < 70; i++) { const x = r() * S, y = r() * S, w = 5 + r() * 12; g.fillStyle = shade("#8a8378", 0.7 + r() * 0.5); g.beginPath(); g.ellipse(x, y, w, w * 0.7, r() * 3, 0, 7); g.fill();
+        bg.fillStyle = "#d8d8d8"; bg.beginPath(); bg.ellipse(x, y, w, w * 0.7, 0, 0, 7); bg.fill(); }
+    } else { // tiles
+      const N = 8, ts = S / N;
+      for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+        g.fillStyle = shade((i + j) % 2 ? wallMat.shades[0] : wallMat.shades[2], (i + j) % 2 ? 1.15 : 0.55); g.fillRect(i * ts, j * ts, ts, ts);
+        g.strokeStyle = wallMat.mortar; g.lineWidth = 3; g.strokeRect(i * ts, j * ts, ts, ts);
+      }
+      for (let i = 0; i < 1800; i++) { g.fillStyle = r() < 0.5 ? "rgba(0,0,0,.08)" : "rgba(255,255,255,.06)"; g.fillRect(r() * S, r() * S, 1 + r() * 3, 1 + r() * 2); }
+    }
+    out = makeTexture(c, b);
+  }
+  cache.set(id, out); return out;
+}
+
 // A soft round glow, used for flames
 function glowTexture() {
   if (cache.has("glow")) return cache.get("glow");
@@ -112,6 +162,43 @@ function block(w, h, d, material, tile = 4) {
   return new THREE.Mesh(g, material);
 }
 const std = (color, extra) => new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...extra });
+
+// ---- 3D models (optional GLB files listed in public/models/catalog.json) ------------------------
+const modelCache = new Map();
+let loaderPromise = null;
+function getLoader() {
+  return loaderPromise || (loaderPromise = (async () => {
+    const [{ GLTFLoader }, { DRACOLoader }, { MeshoptDecoder }] = await Promise.all([
+      import("three/addons/loaders/GLTFLoader.js"), import("three/addons/loaders/DRACOLoader.js"),
+      import("three/addons/libs/meshopt_decoder.module.js")]);
+    const draco = new DRACOLoader().setDecoderPath("/vendor/three-addons/libs/draco/gltf/");
+    return new GLTFLoader().setDRACOLoader(draco).setMeshoptDecoder(MeshoptDecoder);
+  })());
+}
+function loadModel(file) {
+  if (!modelCache.has(file)) {
+    modelCache.set(file, getLoader().then(l => l.loadAsync("/models/" + encodeURIComponent(file))).then(gltf => gltf.scene));
+  }
+  return modelCache.get(file);
+}
+// Scale a loaded model to the height the catalog asks for and stand it on the floor, centred
+function fitModel(source, entry) {
+  const model = source.clone(true);
+  model.traverse(o => {
+    if (o.isMesh) { keep.add(o.geometry); for (const m of [].concat(o.material)) shared.add(m); }
+  });
+  const wrap = new THREE.Group(); wrap.add(model);
+  if (entry.rotate) wrap.rotation.y = THREE.MathUtils.degToRad(entry.rotate);
+  wrap.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(wrap), size = box.getSize(new THREE.Vector3());
+  const s = (entry.height || 1.2) / (size.y || 1);
+  wrap.scale.setScalar(s); wrap.updateMatrixWorld(true);
+  box.setFromObject(wrap);
+  const c = box.getCenter(new THREE.Vector3());
+  wrap.position.set(-c.x, -box.min.y + (entry.yOffset || 0), -c.z);
+  const holder = new THREE.Group(); holder.add(wrap);
+  return { holder, radius: entry.radius || Math.max(size.x, size.z) * s / 2 * 0.9 };
+}
 
 // ---- the hero ------------------------------------------------------------------------------
 function makeHero() {
@@ -147,9 +234,10 @@ function buildRoom(room, palettes) {
   const style = room.style, wallMat = palettes.walls[style.wall];
   const group = new THREE.Group(), colliders = [], doors = {}, ticks = [];
   const wt = stoneTextures("wall" + style.wall, wallMat, 11, 64, 32, 1);
-  const ft = stoneTextures("floor" + style.wall, wallMat, 29, 128, 128, 0.62);
+  const floorType = style.floor || "flagstone";
+  const ft = floorTextures(floorType, style.wall, wallMat);
   const wall = share(new THREE.MeshStandardMaterial({ map: wt.map, bumpMap: wt.bump, bumpScale: 3, roughness: 0.95 }));
-  const floorMat = share(new THREE.MeshStandardMaterial({ map: ft.map, bumpMap: ft.bump, bumpScale: 2, roughness: 0.9 }));
+  const floorMat = share(new THREE.MeshStandardMaterial({ map: ft.map, bumpMap: ft.bump, bumpScale: 2, roughness: floorType === "tiles" ? 0.6 : 0.9 }));
   const wood = share(std(0x5a3b22)), grey = share(std(0x8f959a)), darkStone = share(std(0x2a2b30));
 
   // Floor
@@ -225,13 +313,13 @@ function buildRoom(room, palettes) {
   };
   const ambient = { torch: 0.9, candles: 0.8, crystals: 0.75, dark: 0.16 }[style.light];
   if (style.light === "torch") {
-    for (const [x, z, a] of [[-3.3, -HALF, 0], [3.3, -HALF, 0], [-HALF, 3, Math.PI / 2], [HALF, 3, -Math.PI / 2]]) {
+    for (const [x, z] of [[-3.3, -HALF], [3.3, -HALF], [-HALF, -2.9], [HALF, -2.9]]) {
       const inX = x === -HALF ? 0.12 : x === HALF ? -0.12 : 0, inZ = z === -HALF ? 0.12 : 0;
       const br = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.7, 8), wood); br.position.set(x + inX, 2.1, z + inZ); group.add(br);
       flame(x + inX * 2.4, 2.65, z + inZ * 2.4, 0.9, 0xffa24a, 34, 14);
     }
   } else if (style.light === "candles") {
-    for (const [cx, cz] of [[-3.8, 3.6], [3.8, 3.6], [-3.7, -3.5], [3.7, -3.5]]) {
+    for (const [cx, cz] of [[-3.9, 1.9], [3.9, 1.9], [-3.9, -1.9], [3.9, -1.9]]) {
       const wax = std(0xefe6d0, { roughness: 0.6 });
       [[0, 0, 0.42], [0.28, 0.12, 0.3], [-0.2, 0.25, 0.22]].forEach(([dx, dz, hh]) => {
         const c = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, hh, 10), wax); c.position.set(cx + dx, hh / 2, cz + dz); group.add(c);
@@ -240,7 +328,7 @@ function buildRoom(room, palettes) {
     }
   } else if (style.light === "crystals") {
     const mat = new THREE.MeshStandardMaterial({ color: 0x9be4ff, emissive: 0x39b8f0, emissiveIntensity: 1.7, roughness: 0.25, flatShading: true });
-    for (const [cx, cz] of [[-3.8, 3.4], [3.9, 3.2], [-3.7, -3.6], [3.7, -3.7]]) {
+    for (const [cx, cz] of [[-3.9, 1.9], [3.9, 1.9], [-3.9, -1.9], [3.9, -1.9]]) {
       [[0, 0, 1.0, 0.0], [0.4, 0.2, 0.65, 0.35], [-0.35, 0.25, 0.5, -0.4]].forEach(([dx, dz, hh, tilt]) => {
         const c = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), mat);
         c.scale.set(1, hh / 0.28 * 0.5 * 1.6, 1); c.position.set(cx + dx, hh * 0.5, cz + dz); c.rotation.z = tilt; group.add(c);
@@ -298,6 +386,112 @@ function buildRoom(room, palettes) {
     }
   }
 
+  const wood2 = share(std(0x6a4527)), dark = share(std(0x3a2a1c)), metal = share(std(0x55585c, { metalness: 0.6, roughness: 0.45 })), gold = share(std(0xd4a640, { metalness: 0.7, roughness: 0.35 }));
+  const mk = (geo, mat, x, y, z, parent = group) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); parent.add(m); return m; };
+  const addFlame = (x, y, z, size, color, intensity, dist) => flame(x, y, z, size, color, intensity, dist);
+
+  // More things for the middle of the room
+  if (style.feature === "campfire") {
+    for (let i = 0; i < 9; i++) { const a = i / 9 * Math.PI * 2; const s = mk(new THREE.DodecahedronGeometry(0.17 + (i % 3) * 0.03), grey, Math.cos(a) * 0.78, 0.12, Math.sin(a) * 0.78); s.rotation.set(i, i * 2, 0); }
+    for (let i = 0; i < 3; i++) { const l = mk(new THREE.CylinderGeometry(0.09, 0.1, 1.05, 8), wood2, 0, 0.17, 0); l.rotation.set(Math.PI / 2 - 0.15, i * 1.05, 0); l.rotation.order = "YXZ"; }
+    const embers = mk(new THREE.CircleGeometry(0.55, 20), new THREE.MeshBasicMaterial({ color: 0xff5a14 }), 0, 0.03, 0); embers.rotation.x = -Math.PI / 2;
+    addFlame(0, 0.85, 0, 1.5, 0xff8a30, 46, 15);
+    const N = 26, pos = new Float32Array(N * 3), sparks = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xffc060, size: 0.07, transparent: true, depthWrite: false }));
+    sparks.geometry.setAttribute("position", new THREE.BufferAttribute(pos, 3)); sparks.frustumCulled = false; group.add(sparks);
+    ticks.push(t => {
+      for (let i = 0; i < N; i++) { const u = (t * 0.45 + i / N) % 1, a = i * 2.4; pos[i * 3] = Math.cos(a) * 0.3 * u + Math.sin(t * 3 + i) * 0.06; pos[i * 3 + 1] = 0.5 + u * 2.2; pos[i * 3 + 2] = Math.sin(a) * 0.3 * u; }
+      sparks.geometry.attributes.position.needsUpdate = true;
+    });
+    colliders.push({ x: 0, z: 0, r: 1.05 });
+  } else if (style.feature === "table") {
+    mk(new THREE.BoxGeometry(2.0, 0.12, 1.1), wood2, 0, 0.92, 0);
+    for (const sx of [-0.85, 0.85]) for (const sz of [-0.42, 0.42]) mk(new THREE.BoxGeometry(0.12, 0.9, 0.12), dark, sx, 0.45, sz);
+    for (const gx of [-0.7, 0.55]) { mk(new THREE.CylinderGeometry(0.08, 0.05, 0.2, 12), gold, gx, 1.08, 0.25); }
+    mk(new THREE.BoxGeometry(0.42, 0.06, 0.3), share(std(0x7a2a2a)), -0.1, 1.01, -0.2).rotation.y = 0.3;
+    mk(new THREE.CylinderGeometry(0.06, 0.07, 0.3, 10), share(std(0xefe6d0, { roughness: 0.6 })), 0.2, 1.13, -0.1);
+    addFlame(0.2, 1.4, -0.1, 0.4, 0xffd98a, 10, 9);
+    colliders.push({ x: -0.5, z: 0, r: 0.85 }, { x: 0.5, z: 0, r: 0.85 });
+  } else if (palettes.models && palettes.models.get(style.feature)) {
+    const entry = palettes.models.get(style.feature);
+    placeModel(entry, 0, 0, 0, { height: 1.8, ...entry });
+  }
+
+  // Decorations: up to three, each in its own spot
+  let slot = 0;
+  const corners = [[-3.95, -3.95], [3.95, -3.95], [-3.95, 3.95], [3.95, 3.95]];
+  const faceCentre = (x, z) => Math.atan2(-x, -z);
+  function placeModel(entry, x, z, rotY, defaults) {
+    const outer = new THREE.Group(); outer.position.set(x, 0, z); outer.rotation.y = rotY; group.add(outer);
+    loadModel(entry.file).then(src => {
+      const fit = fitModel(src, { ...defaults, ...entry }); outer.add(fit.holder);
+      colliders.push({ x, z, r: fit.radius });
+    }).catch(err => console.warn("Couldn't load 3D model " + entry.file, err));
+  }
+  for (const item of style.decor || []) {
+    if (item === "rug") {
+      const c = document.createElement("canvas"); c.width = 512; c.height = 336; const g = c.getContext("2d");
+      g.fillStyle = "#7a1f24"; g.fillRect(0, 0, 512, 336);
+      g.strokeStyle = "#d4a640"; g.lineWidth = 10; g.strokeRect(14, 14, 484, 308); g.lineWidth = 4; g.strokeRect(34, 34, 444, 268);
+      g.fillStyle = "#a63a3a"; g.beginPath(); g.moveTo(256, 60); g.lineTo(440, 168); g.lineTo(256, 276); g.lineTo(72, 168); g.fill();
+      g.strokeStyle = "#d4a640"; g.lineWidth = 5; g.stroke(); g.fillStyle = "#d4a640"; g.beginPath(); g.arc(256, 168, 26, 0, 7); g.fill();
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+      const rug = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 3.55), new THREE.MeshStandardMaterial({ map: t, roughness: 1 }));
+      rug.rotation.x = -Math.PI / 2; rug.position.y = 0.02; group.add(rug);
+    } else if (item === "banners") {
+      for (const sx of [-2.05, 2.05]) {
+        const c = document.createElement("canvas"); c.width = 128; c.height = 280; const g = c.getContext("2d");
+        g.fillStyle = "#8c1c24"; g.fillRect(0, 0, 128, 280); g.fillStyle = "#d4a640"; g.fillRect(0, 0, 128, 14); g.fillRect(0, 232, 128, 10);
+        g.beginPath(); g.arc(64, 112, 34, 0, 7); g.fill(); g.fillStyle = "#8c1c24"; g.beginPath(); g.arc(64, 112, 22, 0, 7); g.fill();
+        g.fillStyle = "#d4a640"; g.beginPath(); g.moveTo(64, 84); g.lineTo(78, 124); g.lineTo(50, 124); g.fill();
+        g.fillStyle = "#6e1219"; g.beginPath(); g.moveTo(0, 280); g.lineTo(64, 240); g.lineTo(128, 280); g.fill();
+        const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+        mk(new THREE.PlaneGeometry(0.95, 2.08), new THREE.MeshStandardMaterial({ map: t, roughness: 1, side: THREE.DoubleSide }), sx, 2.25, -HALF + 0.05);
+        const rod = mk(new THREE.CylinderGeometry(0.04, 0.04, 1.2, 8), wood2, sx, 3.32, -HALF + 0.08); rod.rotation.z = Math.PI / 2;
+      }
+    } else if (item === "bookshelf") {
+      const spots = [[-3.3, -HALF + 0.3, 0], [3.3, -HALF + 0.3, 0], [-HALF + 0.3, 3.4, Math.PI / 2], [HALF - 0.3, 3.4, -Math.PI / 2]];
+      const [bx, bz, br] = spots[Math.min(slot, 3)]; slot++;
+      const shelf = new THREE.Group(); shelf.position.set(bx, 0, bz); shelf.rotation.y = br; group.add(shelf);
+      mk(new THREE.BoxGeometry(1.8, 1.9, 0.06), dark, 0, 0.95, -0.2, shelf);
+      for (const sx of [-0.9, 0.9]) mk(new THREE.BoxGeometry(0.08, 1.9, 0.5), wood2, sx, 0.95, 0, shelf);
+      const r = rng(77 + slot);
+      for (let i = 0; i < 5; i++) {
+        mk(new THREE.BoxGeometry(1.8, 0.06, 0.5), wood2, 0, i * 0.46, 0, shelf);
+        if (i < 4) { let x = -0.8; while (x < 0.75) { const w = 0.05 + r() * 0.07, h = 0.28 + r() * 0.14;
+          mk(new THREE.BoxGeometry(w, h, 0.28), share(std(new THREE.Color().setHSL(r(), 0.45, 0.28 + r() * 0.2).getHex(), { roughness: 0.8 })), x + w / 2, i * 0.46 + 0.03 + h / 2, -0.02, shelf); x += w + 0.01; } }
+      }
+      mk(new THREE.BoxGeometry(1.9, 0.08, 0.55), wood2, 0, 1.92, 0, shelf);
+      colliders.push({ x: bx + Math.sin(br) * 0.3, z: bz + Math.cos(br) * 0.3, r: 0.85 });
+    } else {
+      const spot = corners[Math.min(slot, 3)]; slot++;
+      const [x, z] = spot, rot = faceCentre(x, z);
+      const m = palettes.models && palettes.models.get(item);
+      if (m) { placeModel(m, x, z, rot, { height: 1.1 }); continue; }
+      const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = rot; group.add(g);
+      if (item === "barrels") {
+        const pts = [[0, 0], [0.31, 0], [0.38, 0.14], [0.42, 0.45], [0.38, 0.76], [0.31, 0.9], [0, 0.9]].map(([a, b]) => new THREE.Vector2(a, b));
+        for (const [bx, bz, s] of [[0, 0, 1], [0.85, 0.2, 0.9], [0.3, 0.85, 0.8]]) {
+          const b = mk(new THREE.LatheGeometry(pts, 16), wood2, bx, 0, bz, g); b.scale.setScalar(s);
+          for (const hy of [0.22, 0.68]) { const h = mk(new THREE.TorusGeometry(0.4 * s, 0.025, 6, 20), metal, bx, hy * s, bz, g); h.rotation.x = Math.PI / 2; }
+        }
+        colliders.push({ x, z, r: 0.95 });
+      } else if (item === "crates") {
+        for (const [cx, cy, cz, s, ry] of [[0, 0.45, 0, 0.9, 0.1], [0.95, 0.4, 0.15, 0.8, -0.2], [0.1, 1.33, 0.05, 0.75, 0.5]]) {
+          const c = mk(new THREE.BoxGeometry(s, s, s), wood2, cx, cy, cz, g); c.rotation.y = ry;
+          for (const px of [-1, 1]) for (const pz of [-1, 1]) { const p = mk(new THREE.BoxGeometry(0.08, s + 0.02, 0.08), dark, 0, 0, 0, c); p.position.set(px * s / 2, 0, pz * s / 2); }
+          for (const py of [-1, 1]) { const band = mk(new THREE.BoxGeometry(s + 0.02, 0.08, s + 0.02), dark, 0, py * s * 0.38, 0, c); }
+        }
+        colliders.push({ x, z, r: 1.0 });
+      } else if (item === "chest") {
+        mk(new THREE.BoxGeometry(1.1, 0.5, 0.7), wood2, 0, 0.25, 0, g);
+        const lid = mk(new THREE.CylinderGeometry(0.35, 0.35, 1.1, 18, 1, false, 0, Math.PI), wood2, 0, 0.5, 0, g); lid.rotation.z = Math.PI / 2; lid.rotation.y = Math.PI / 2;
+        for (const bx of [-0.4, 0.4]) { mk(new THREE.BoxGeometry(0.1, 0.52, 0.72), gold, bx, 0.26, 0, g); const arc = mk(new THREE.CylinderGeometry(0.37, 0.37, 0.1, 18, 1, false, 0, Math.PI), gold, bx, 0.5, 0, g); arc.rotation.z = Math.PI / 2; arc.rotation.y = Math.PI / 2; }
+        mk(new THREE.BoxGeometry(0.14, 0.16, 0.06), gold, 0, 0.46, 0.37, g);
+        colliders.push({ x, z, r: 0.85 });
+      }
+    }
+  }
+
   return { group, colliders, doors, ticks, ambient, lantern: style.light === "dark" ? 24 : 3, lightColor: L.glow };
 }
 
@@ -308,8 +502,8 @@ export class RoomView {
     catch { return false; }
   }
 
-  constructor(container, { walls, lights, onExit, onUnbuilt }) {
-    this.container = container; this.palettes = { walls, lights }; this.onExit = onExit; this.onUnbuilt = onUnbuilt;
+  constructor(container, { walls, lights, models = [], onExit, onUnbuilt, preview = false }) {
+    this.container = container; this.palettes = { walls, lights, models: new Map(models.map(m => [m.key, m])) }; this.preview = preview; this.onExit = onExit; this.onUnbuilt = onUnbuilt;
     this.reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
@@ -324,21 +518,27 @@ export class RoomView {
     this.camera = new THREE.PerspectiveCamera(37, 4 / 3, 0.1, 80);
     this.hemi = new THREE.HemisphereLight(0xbfc9d6, 0x1a1512, 0.8); this.scene.add(this.hemi);
     this.hero = makeHero(); this.scene.add(this.hero.root, this.hero.blob);
-    this.room = null; this.keys = new Set(); this.inputOn = true; this.busy = false;
+    this.room = null; this.held = new Set(); this.inputOn = !preview; this.busy = false; this.enterTime = 0;
     this.mode = "free"; this.path = []; this.armed = true; this.facing = 0; this.walkPhase = 0;
     this.pos = { x: 0, z: 3.4 }; this.dollyStart = 0; this.t = 0; this.fadedOut = true;
     this.raycaster = new THREE.Raycaster(); this.floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
     new ResizeObserver(() => this.resize()).observe(container); this.resize();
-    addEventListener("keydown", e => this.key(e, true));
-    addEventListener("keyup", e => this.key(e, false));
-    addEventListener("blur", () => this.keys.clear());
-    this.renderer.domElement.addEventListener("pointerdown", e => this.click(e));
-    this.renderer.domElement.addEventListener("pointermove", e => this.hover(e));
+    if (preview) { this.hero.root.visible = false; this.hero.blob.visible = false; this.fade.style.transition = "none"; }
+    else {
+      addEventListener("keydown", e => this.key(e, true));
+      addEventListener("keyup", e => this.key(e, false));
+      addEventListener("blur", () => this.held.clear());
+      this.renderer.domElement.addEventListener("pointerdown", e => this.click(e));
+      this.renderer.domElement.addEventListener("pointermove", e => this.hover(e));
+    }
 
     this.last = performance.now();
     this.renderer.setAnimationLoop(() => this.frame());
   }
+
+  // Pause or resume drawing (the build form's preview only runs while the form is open)
+  setActive(on) { this.renderer.setAnimationLoop(on ? () => this.frame() : null); if (on) { this.last = performance.now(); this.resize(); } }
 
   resize() {
     const w = this.container.clientWidth || 600, h = this.container.clientHeight || 450;
@@ -350,10 +550,11 @@ export class RoomView {
     const map = { arrowup: "n", w: "n", arrowdown: "s", s: "s", arrowleft: "w", a: "w", arrowright: "e", d: "e" };
     const k = map[e.key.toLowerCase()];
     if (!k) return;
-    if (down) {
-      if (!this.inputOn || e.ctrlKey || e.metaKey || e.altKey || (e.target.closest && e.target.closest("input,textarea,select"))) return;
-      e.preventDefault(); this.keys.add(k); this.path = [];
-    } else this.keys.delete(k);
+    if (!down) { this.held.delete(k); return; }
+    if (!this.inputOn || e.ctrlKey || e.metaKey || e.altKey || (e.target.closest && e.target.closest("input,textarea,select"))) return;
+    e.preventDefault();
+    this.held.add(k);                           // we remember what is held, whatever the character is doing
+    if (this.mode === "free") this.path = [];   // but only a free character gives up a click-to-walk path
   }
   pointer(e) {
     const r = this.renderer.domElement.getBoundingClientRect();
@@ -406,7 +607,6 @@ export class RoomView {
     const depthNow = this.pos.x * ox + this.pos.z * oz, lat = this.pos.x * Math.abs(oz) + this.pos.z * Math.abs(ox);
     const final = at(d.state === "built" ? HALF + 1.4 : UNBUILT_STOP + 0.05);
     const front = at(HALF - 1.3);
-    this.keys.clear();
     this.path = (depthNow > HALF - 1.3 && Math.abs(lat) < LANE) ? [final] : [...this.plan([this.pos.x, this.pos.z], front), final];
   }
 
@@ -417,7 +617,7 @@ export class RoomView {
     return new Promise(r => setTimeout(r, this.reduced ? 0 : 240));
   }
   fadeIn() { this.fadedOut = false; requestAnimationFrame(() => { this.fade.style.opacity = 0; }); }
-  setInputEnabled(on) { this.inputOn = on; if (!on) this.keys.clear(); }
+  setInputEnabled(on) { this.inputOn = on; if (!on) this.held.clear(); }
   cancelBusy() { this.busy = false; this.mode = "free"; this.fadeIn(); }
   cancelUnbuilt() { // the builder was closed: step back from the boarded doorway
     if (!this.room) return;
@@ -431,7 +631,7 @@ export class RoomView {
     if (this.room) {
       this.scene.remove(this.room.group);
       this.room.group.traverse(o => {
-        if (o.geometry) o.geometry.dispose();
+        if (o.geometry && !keep.has(o.geometry)) o.geometry.dispose();
         for (const m of [].concat(o.material || [])) if (!shared.has(m) && m.dispose) m.dispose();
       });
     }
@@ -439,7 +639,7 @@ export class RoomView {
     this.room = buildRoom(room, this.palettes); this.scene.add(this.room.group);
     this.hemi.intensity = this.room.ambient;
     this.hero.lantern.intensity = this.room.lantern;
-    this.busy = false; this.armed = true; this.inputOn = true; this.keys.clear(); this.path = []; this.waitingDir = null;
+    this.busy = false; this.armed = true; this.inputOn = !this.preview; this.path = []; this.waitingDir = null; this.enterTime = 0;
     const animate = !this.reduced;
     this.mode = "free";
     const door = enterFrom && this.room.doors[enterFrom];
@@ -469,9 +669,13 @@ export class RoomView {
     if (this.mode === "leave") { mx = this.leave[0]; mz = this.leave[1]; }
     else if (this.mode === "wait") { /* standing at an unbuilt door */ }
     else {
+      if (this.mode === "enter") { // never stay in "walking in" longer than it should take
+        this.enterTime += dt;
+        if (!this.path.length || this.enterTime > 4) { this.mode = "free"; this.path = []; }
+      }
       if (this.mode === "free" && this.inputOn) {
-        if (this.keys.has("n")) mz -= 1; if (this.keys.has("s")) mz += 1;
-        if (this.keys.has("w")) mx -= 1; if (this.keys.has("e")) mx += 1;
+        if (this.held.has("n")) mz -= 1; if (this.held.has("s")) mz += 1;
+        if (this.held.has("w")) mx -= 1; if (this.held.has("e")) mx += 1;
       }
       if (!mx && !mz && this.path.length) {
         const [tx, tz] = this.path[0], dx = tx - this.pos.x, dz = tz - this.pos.z, d = Math.hypot(dx, dz);
@@ -483,7 +687,7 @@ export class RoomView {
     const before = { ...this.pos };
     if (len > 0) {
       mx /= len; mz /= len;
-      const step = Math.min(SPEED * dt, this.path.length && !this.keys.size ? Math.hypot(this.path[0][0] - this.pos.x, this.path[0][1] - this.pos.z) : 1e9);
+      const step = Math.min(SPEED * dt, this.path.length && !this.held.size ? Math.hypot(this.path[0][0] - this.pos.x, this.path[0][1] - this.pos.z) : 1e9);
       const p = this.resolve(this.pos.x + mx * step, this.pos.z + mz * step);
       this.pos.x = p[0]; this.pos.z = p[1];
       const want = Math.atan2(mx, mz); let diff = want - this.facing;
@@ -515,10 +719,10 @@ export class RoomView {
       const [ox, oz] = OUT[side], depth = this.pos.x * ox + this.pos.z * oz, lat = this.pos.x * Math.abs(oz) + this.pos.z * Math.abs(ox);
       if (Math.abs(lat) > LANE + 0.2) continue;
       if (door.state === "built" && depth > HALF + 0.3 && !this.busy) {
-        this.busy = true; this.mode = "leave"; this.leave = [ox, oz]; this.keys.clear(); this.path = [];
+        this.busy = true; this.mode = "leave"; this.leave = [ox, oz]; this.path = [];
         this.fadeOut(); this.onExit(side, this.data.exits[side]);
       } else if (door.state === "unbuilt" && depth >= UNBUILT_STOP - 0.03 && this.armed) {
-        this.armed = false; this.mode = "wait"; this.waitingDir = side; this.keys.clear(); this.path = [];
+        this.armed = false; this.mode = "wait"; this.waitingDir = side; this.path = [];
         this.onUnbuilt(side);
       } else if (door.state === "unbuilt" && depth < HALF - 1.2 && !this.armed && this.mode === "free") this.armed = true;
     }
@@ -538,8 +742,9 @@ export class RoomView {
 
   placeCamera() {
     const u = Math.min(1, (this.t - this.dollyStart) / 1.1), e = 1 - Math.pow(1 - u, 3);
-    const px = this.pos.x * 0.06, pz = this.pos.z * 0.04;
-    this.camera.position.set(px, 6.5 + (12.8 - 6.5) * e, 15.6 + (13.6 - 15.6) * e + pz);
+    const px = this.preview ? Math.sin(this.t * 0.35) * 1.4 : this.pos.x * 0.06, pz = this.preview ? 0 : this.pos.z * 0.04;
+    const k = Math.max(1, 1.5 / this.camera.aspect); // pull back on narrow screens so the whole room still fits
+    this.camera.position.set(px, (6.5 + (12.8 - 6.5) * e) * k, (15.6 + (13.6 - 15.6) * e) * k + pz);
     this.camera.lookAt(px * 0.5, 1.1 + 0.6 * (1 - e), 0.3 * e);
   }
 }

@@ -16,12 +16,15 @@
   }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 var(--sans); }
-  main { max-width: 34rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  main { max-width: 62rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
   h1 { font: 2rem/1.15 var(--serif); margin: 0 0 .75rem; }
-  p.desc { white-space: pre-wrap; margin: 0 0 2rem; }
+  p.desc { white-space: pre-wrap; margin: 0 0 2rem; max-width: 44rem; }
+  .panels { display: grid; grid-template-columns: 1fr; gap: 2rem; align-items: start; }
+  @media (min-width: 48rem) { .panels { grid-template-columns: 24rem 1fr; } }
+  .panels .mapwrap { margin-top: 0; }
   .mapwrap { margin-top: 2rem; }
   .mapwrap h2 { font: 1.1rem var(--serif); margin: 0 0 .5rem; }
-  #map { width: min(100%, 16rem); height: auto; display: block; border: 2px solid var(--line); border-radius: 2px; }
+  #map { width: min(100%, 20rem); height: auto; display: block; border: 2px solid var(--line); border-radius: 2px; }
   #scene, #previewScene { display: block; width: 100%; height: auto; border: 2px solid var(--ink); border-radius: 2px; margin: 0 0 1.25rem; }
   #previewScene { margin: .75rem 0 .25rem; border-color: var(--line); }
   .group { margin: .75rem 0 0; }
@@ -33,8 +36,15 @@
   #map g.visited { cursor: pointer; }
   #map g.visited:hover rect:first-of-type { stroke: #e0a043; }
   #map g.visited:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
-  .stage { position: relative; width: 100%; aspect-ratio: 4 / 3; border: 2px solid var(--ink); border-radius: 2px; overflow: hidden; background: #0b0f10; margin: 0 0 .5rem; }
+  .stage { position: relative; width: 100%; aspect-ratio: 16 / 10; max-height: 80vh; border: 2px solid var(--ink); border-radius: 2px; overflow: hidden; background: #0b0f10; margin: 0 0 .5rem; }
   .stage canvas { outline: none; }
+  @media (max-width: 40rem) { .stage { aspect-ratio: 4 / 3; } }
+  #build { max-width: 46rem; }
+  #previewStage { margin: .75rem 0 .25rem; border-color: var(--line); max-height: 60vh; }
+  #credits { margin-top: 2rem; font-size: .85rem; color: var(--faded); }
+  #credits summary { cursor: pointer; }
+  #credits li { margin: .25rem 0; }
+  #credits a { color: inherit; }
   .legend { color: var(--faded); font-size: .85rem; margin: .5rem 0 0; }
   .meta { color: var(--faded); font-size: .85rem; margin-top: 2.5rem; }
 
@@ -65,7 +75,7 @@
   .error { color: var(--amber); font-weight: 600; min-height: 1.5rem; margin-top: .75rem; }
   [hidden] { display: none; }
 </style>
-<script type="importmap">{ "imports": { "three": "/vendor/three/three.module.js" } }</script>
+<script type="importmap">{ "imports": { "three": "/vendor/three/three.module.js", "three/addons/": "/vendor/three-addons/" } }</script>
 </head>
 <body>
 <main>
@@ -74,6 +84,7 @@
   <svg id="scene" viewBox="0 0 600 160" role="img" aria-label="The room"></svg>
   <p class="legend" id="hint" hidden style="margin: 0 0 1.5rem">Walk with the arrow keys or WASD, or click where you want to go. Walk through a doorway to enter the next room; a boarded-up doorway means you can build there. The door buttons below do the same.</p>
   <p class="desc" id="desc"></p>
+  <div class="panels">
   <nav class="compass" id="compass" aria-label="Exits"></nav>
 
   <section class="mapwrap" aria-labelledby="mapTitle">
@@ -81,6 +92,7 @@
     <svg id="map" role="img" aria-label="Map of the rooms you have visited"></svg>
     <p class="legend">Rooms you've visited, carved out of solid rock. Click one to go back to it. Dashed amber paths are still unbuilt.</p>
   </section>
+  </div>
 
   <form id="build" hidden>
     <h2 id="buildTitle">Build the room to the north</h2>
@@ -90,6 +102,7 @@
     <textarea id="rdesc" maxlength="600" required></textarea>
     <fieldset id="design">
       <legend>Design your room</legend>
+      <div id="previewStage" class="stage" aria-hidden="true" hidden></div>
       <svg id="previewScene" viewBox="0 0 600 160" aria-hidden="true"></svg>
       <div id="designGroups"></div>
     </fieldset>
@@ -105,6 +118,7 @@
   </form>
 
   <p class="meta" id="meta"></p>
+  <details id="credits" hidden><summary>Credits</summary><p>3D models used on this site are licensed CC BY 4.0 (<a href="https://creativecommons.org/licenses/by/4.0/">licence</a>) and were made with <a href="https://www.sloyd.ai/free-3d-models">Sloyd</a>:</p><ul id="creditList"></ul></details>
 </main>
 
 <script type="module">
@@ -129,8 +143,15 @@ const LIGHTS = {
   crystals: { label: "Glowing crystals", glow: "#7fd6ff", dim: 0.32, floor: "#9fb9c9" },
   dark:     { label: "Darkness",         glow: "#ffffff", dim: 0.6,  floor: "#6e675a" },
 };
-const FEATURES = { none: "Nothing", fountain: "Fountain", statue: "Statue", pillars: "Pillars" };
-const DEFAULT_STYLE = { wall: "stone", light: "torch", feature: "none" };
+const FLOORS = { flagstone: "Flagstones", planks: "Wooden planks", dirt: "Packed earth", tiles: "Chequered tiles" };
+const FEATURES = { none: "Nothing", fountain: "Fountain", statue: "Statue", pillars: "Pillars", campfire: "Campfire", table: "Feast table" };
+const DECOR = { barrels: "Barrels", crates: "Crates", chest: "Chest", bookshelf: "Bookshelf", rug: "Rug", banners: "Banners" };
+const MAX_DECOR = 3;
+
+// Optional 3D models the site owner added (see public/models/README.md). Keep going without them if the list can't load.
+const MODELS = await fetch("/api/models").then(r => r.json()).then(d => d.models || []).catch(() => []);
+for (const m of MODELS) (m.slot === "center" ? FEATURES : DECOR)[m.key] = m.label;
+const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [] };
 const STEP = { north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0] };
 
 function svg(tag, attrs, ...kids) {
@@ -142,8 +163,10 @@ function svg(tag, attrs, ...kids) {
 function cleanStyle(st) {
   const out = {};
   out.wall = st && WALLS[st.wall] ? st.wall : DEFAULT_STYLE.wall;
+  out.floor = st && FLOORS[st.floor] ? st.floor : DEFAULT_STYLE.floor;
   out.light = st && LIGHTS[st.light] ? st.light : DEFAULT_STYLE.light;
   out.feature = st && FEATURES[st.feature] ? st.feature : DEFAULT_STYLE.feature;
+  out.decor = [...new Set((st && Array.isArray(st.decor) ? st.decor : []).filter(d => DECOR[d]))].slice(0, MAX_DECOR);
   return out;
 }
 
@@ -346,6 +369,7 @@ function render(total, opts = {}) {
   $("name").textContent = current.name;       // textContent everywhere: visitors write this content
   $("desc").textContent = current.description;
   $("build").hidden = true;
+  if (previewView) previewView.setActive(false);
   $("meta").textContent = "Position (" + current.x + ", " + current.y + "), " + total + (total === 1 ? " room" : " rooms") + " built so far. Share this page's address to send someone to this exact room.";
   $("compass").replaceChildren(...DIRS.map(d => {
     if (!(d in current.exits)) { const w = document.createElement("div"); w.className = "wall " + d; w.title = "Solid wall"; return w; }
@@ -406,11 +430,11 @@ function swatch(key) {
 function group(name, title, options, withSwatch) {
   const box = document.createElement("div"); box.className = "group";
   const t = document.createElement("span"); t.textContent = title; box.append(t);
-  Object.entries(options).forEach(([key, info], i) => {
+  Object.entries(options).forEach(([key, info]) => {
     const label = document.createElement("label"); label.className = "chip";
     const r = document.createElement("input");
     r.type = "radio"; r.name = name; r.value = key; r.checked = key === DEFAULT_STYLE[name];
-    r.onchange = () => renderScene($("previewScene"), readStyle(), "p");
+    r.onchange = updatePreview;
     label.append(r);
     if (withSwatch) label.append(swatch(key));
     label.append(typeof info === "string" ? info : info.label);
@@ -418,17 +442,40 @@ function group(name, title, options, withSwatch) {
   });
   return box;
 }
+// Decorations are tick-boxes, up to MAX_DECOR of them
+function decorGroup() {
+  const box = document.createElement("div"); box.className = "group";
+  const t = document.createElement("span"); t.textContent = "Decorations (choose up to " + MAX_DECOR + ")"; box.append(t);
+  const boxes = [];
+  const limit = () => { const n = boxes.filter(b => b.checked).length; boxes.forEach(b => { b.disabled = !b.checked && n >= MAX_DECOR; }); };
+  for (const [key, label] of Object.entries(DECOR)) {
+    const l = document.createElement("label"); l.className = "chip";
+    const c = document.createElement("input"); c.type = "checkbox"; c.name = "decor"; c.value = key;
+    c.onchange = () => { limit(); updatePreview(); };
+    boxes.push(c); l.append(c, label); box.append(l);
+  }
+  return box;
+}
 function readStyle() {
   const pick = n => (document.querySelector(`input[name="${n}"]:checked`) || {}).value;
-  return cleanStyle({ wall: pick("wall"), light: pick("light"), feature: pick("feature") });
+  const decor = [...document.querySelectorAll('input[name="decor"]:checked')].map(c => c.value);
+  return cleanStyle({ wall: pick("wall"), floor: pick("floor"), light: pick("light"), feature: pick("feature"), decor });
+}
+// The preview is a real 3D copy of the room when 3D works, otherwise the flat picture
+function updatePreview() {
+  const style = readStyle();
+  if (previewView) previewView.setRoom({ exits: { south: "preview" }, style }, {});
+  else renderScene($("previewScene"), style, "p");
 }
 function initDesign() {
   $("designGroups").replaceChildren(
-    group("wall", "Walls", WALLS, true), group("light", "Lighting", LIGHTS), group("feature", "In the middle of the room", FEATURES));
-  renderScene($("previewScene"), DEFAULT_STYLE, "p");
+    group("wall", "Walls", WALLS, true), group("floor", "Floor", FLOORS), group("light", "Lighting", LIGHTS),
+    group("feature", "In the middle of the room", FEATURES), decorGroup());
+  if (previewView) previewView.setActive(true);
+  updatePreview();
 }
 
-$("cancel").onclick = () => { $("build").hidden = true; if (view) view.cancelUnbuilt(); };
+$("cancel").onclick = () => { $("build").hidden = true; if (previewView) previewView.setActive(false); if (view) view.cancelUnbuilt(); };
 $("build").onsubmit = async e => {
   e.preventDefault();
   const openExits = [...$("extras").querySelectorAll("input:checked")].map(c => c.value);
@@ -452,18 +499,33 @@ window.addEventListener("popstate", () => { const id = location.hash.slice(1); i
 
 // ---- 3D view (falls back to the flat picture and buttons if anything goes wrong) ------------
 const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)").matches;
-let view = null;
+let view = null, previewView = null;
 try {
   const { RoomView } = await import("/room3d.js");
   if (RoomView.supported()) {
     view = new RoomView($("stage"), {
-      walls: WALLS, lights: LIGHTS,
+      walls: WALLS, lights: LIGHTS, models: MODELS,
       onExit: (dir, id) => go(id, { enterFrom: OPPOSITE[dir] }),
       onUnbuilt: dir => openBuilder(dir),
     });
     $("stage").hidden = false; $("scene").style.display = "none"; $("hint").hidden = false;
+    // a second, non-interactive copy of the room for the build form's live preview
+    previewView = new RoomView($("previewStage"), { walls: WALLS, lights: LIGHTS, models: MODELS, preview: true });
+    previewView.setActive(false);
+    $("previewStage").hidden = false; $("previewScene").style.display = "none";
   }
 } catch (err) { console.warn("3D view unavailable, using the flat view.", err); }
+
+// CC BY asks us to credit the makers of any models we show
+const credited = MODELS.filter(m => m.credit);
+if (credited.length) {
+  $("creditList").replaceChildren(...credited.map(m => {
+    const li = document.createElement("li"), a = document.createElement("a");
+    a.href = m.credit.url; a.textContent = "\u201C" + m.credit.title + "\u201D"; a.rel = "noopener";
+    li.append(a, " by " + m.credit.author); return li;
+  }));
+  $("credits").hidden = false;
+}
 
 location.hash.slice(1) ? go(location.hash.slice(1)) : start();
 </script>
