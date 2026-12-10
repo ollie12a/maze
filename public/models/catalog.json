@@ -1,0 +1,14 @@
+[
+  {
+    "key": "sloyd-barrel", "label": "Barrel (3D model)", "file": "wooden-barrel.glb", "slot": "decor", "height": 1.0,
+    "credit": { "title": "Wooden Barrel", "author": "DaunShader", "url": "https://www.sloyd.ai/free-3d-models/model/wooden-barrel-z7m9g4wm" }
+  },
+  {
+    "key": "sloyd-crate", "label": "Loot crate (3D model)", "file": "wooden-crate.glb", "slot": "decor", "height": 0.9,
+    "credit": { "title": "Wooden Crate – Small Loot Container", "author": "DaunShader", "url": "https://www.sloyd.ai/free-3d-models/model/wooden-crate-small-loot-container-d58i5hif" }
+  },
+  {
+    "key": "sloyd-treasure-chest", "label": "Treasure chest (3D model)", "file": "treasure-chest.glb", "slot": "decor", "height": 0.8,
+    "credit": { "title": "A Treasure Chest", "author": "VertexCraft", "url": "https://www.sloyd.ai/free-3d-models/model/a-treasure-chest-ws0rl9ra" }
+  }
+]
