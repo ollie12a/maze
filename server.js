@@ -30,7 +30,7 @@ const BASE_OPTIONS = {
   decor: ["barrels", "crates", "chest", "bookshelf", "rug", "banners"],   // pick up to MAX_DECOR
 };
 const MAX_DECOR = 3;
-const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [] };
+const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "" };
 
 // Optional 3D models: files in public/models listed in public/models/catalog.json.
 // An entry only counts if its .glb file is really there, so a half-finished catalog can't break anything.
@@ -61,6 +61,9 @@ function cleanStyle(s) {
   for (const k of ["wall", "floor", "light", "feature"]) out[k] = s && opts[k].includes(s[k]) ? s[k] : DEFAULT_STYLE[k];
   const picked = s && Array.isArray(s.decor) ? s.decor : [];
   out.decor = [...new Set(picked.filter(d => opts.decor.includes(d)))].slice(0, MAX_DECOR);
+  // A 10 x 10 picture is 100 characters, each a colour number 0-f. A blank (all 0) picture means "no picture".
+  const pic = s && typeof s.picture === "string" ? s.picture.toLowerCase() : "";
+  out.picture = /^[0-9a-f]{100}$/.test(pic) && !/^0+$/.test(pic) ? pic : "";
   return out;
 }
 const blocklist = loadBlocklist(path.join(__dirname, "blocklist.txt"));
@@ -216,7 +219,12 @@ app.use("/vendor/three", express.static(path.join(__dirname, "node_modules/three
 app.use("/vendor/three-addons", express.static(path.join(__dirname, "node_modules/three/examples/jsm"), { maxAge: "7d" })); // model loaders
 app.use(express.static(path.join(__dirname, "public")));
 
-const publicRoom = r => ({ id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, exits: r.exits, style: cleanStyle(r.style) });
+// exitNames: the name of the room behind each built door, shown on a sign above the doorway
+const publicRoom = r => {
+  const exitNames = {};
+  for (const [d, target] of Object.entries(r.exits)) if (target && db.rooms[target]) exitNames[d] = db.rooms[target].name;
+  return { id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, exits: r.exits, exitNames, style: cleanStyle(r.style) };
+};
 
 // For each unbuilt path, describe what surrounds the room that would be built there,
 // so the build form can say which paths join existing rooms and which are blocked.
@@ -237,25 +245,6 @@ function previewFor(room) {
 }
 
 app.get("/api/models", (_req, res) => res.json({ models }));
-
-// What a visitor sees from a room's viewing platform: the layout of every room within 2 spaces
-// (walls, doors and unbuilt paths, and each room's look, but no names, text or room ids).
-app.get("/api/rooms/:id/vista", (req, res) => {
-  const room = db.rooms[req.params.id];
-  if (!room) return res.status(404).json({ error: "That room doesn't exist." });
-  if (cleanStyle(room.style).feature !== "staircase") return res.status(403).json({ error: "This room has no viewing platform." });
-  const RADIUS = 2, cells = [];
-  for (let dy = -RADIUS; dy <= RADIUS; dy++) {
-    for (let dx = -RADIUS; dx <= RADIUS; dx++) {
-      const r = byPos.get(key(room.x + dx, room.y + dy));
-      if (!r) continue;
-      const exits = {};
-      for (const [d, target] of Object.entries(r.exits)) exits[d] = target === null ? "unbuilt" : "door";
-      cells.push({ dx, dy, exits, style: cleanStyle(r.style) });
-    }
-  }
-  res.json({ radius: RADIUS, cells });
-});
 
 app.get("/api/start", (_req, res) => res.json({ id: db.start }));
 
@@ -285,7 +274,7 @@ app.post("/api/rooms", mutate(req => {
 
   const cleanName = String(name || "").trim().slice(0, LIMITS.name);
   const cleanDesc = String(description || "").trim().slice(0, LIMITS.description);
-  if (!cleanName || !cleanDesc) return fail(400, "Give the room a name and a description.");
+  if (!cleanName) return fail(400, "Give the room a name.");
 
   if (!isClean(cleanName, blocklist) || !isClean(cleanDesc, blocklist)) {
     return fail(400, "Your text includes a word that isn't allowed here. Please reword it.");
@@ -338,6 +327,7 @@ app.post("/api/admin/rooms/:id/clear", requireAdmin, mutate(req => {
   if (!room) return fail(404, "No such room.");
   room.name = "A quiet room";
   room.description = "A moderator removed what was written here.";
+  room.style = { ...cleanStyle(room.style), picture: "" };
   return { body: { ok: true }, changes: { upsert: [room] } };
 }));
 
@@ -348,7 +338,7 @@ app.put("/api/admin/rooms/:id", requireAdmin, mutate(req => {
   const { name, description, style } = req.body || {};
   const cleanName = String(name || "").trim().slice(0, LIMITS.name);
   const cleanDesc = String(description || "").trim().slice(0, LIMITS.description);
-  if (!cleanName || !cleanDesc) return fail(400, "A room needs a name and a description.");
+  if (!cleanName) return fail(400, "A room needs a name.");
   room.name = cleanName;
   room.description = cleanDesc;
   room.style = cleanStyle({ ...cleanStyle(room.style), ...(style || {}) });
