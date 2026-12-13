@@ -49,6 +49,23 @@
   #credits summary { cursor: pointer; }
   #credits li { margin: .25rem 0; }
   #credits a { color: inherit; }
+  .pixwrap { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-start; margin-top: .5rem; }
+  .picgrid { display: grid; grid-template-columns: repeat(10, 1.7rem); grid-auto-rows: 1.7rem; border: 2px solid var(--ink); touch-action: none; user-select: none; background: #888; gap: 1px; }
+  .px { padding: 0; border: 0; border-radius: 0; cursor: crosshair; }
+  .px:focus-visible { outline: 3px solid var(--amber); outline-offset: -3px; z-index: 1; }
+  .palette { display: grid; grid-template-columns: repeat(8, 1.9rem); gap: .3rem; margin-bottom: .6rem; }
+  .sw { width: 1.9rem; height: 1.9rem; padding: 0; border: 2px solid var(--line); border-radius: 2px; cursor: pointer; }
+  .sw[aria-pressed="true"] { border-color: var(--ink); outline: 2px solid var(--ink); outline-offset: 1px; }
+  .btn.small { font-size: .85rem; padding: .3rem .7rem; }
+  .quest { margin-top: 1.25rem; padding-top: 1rem; border-top: 2px solid var(--line); max-width: 24rem; }
+  .quest h3 { font: 1.05rem var(--serif); margin: 0 0 .4rem; }
+  .qitems { list-style: none; padding: 0; margin: 0 0 .6rem; display: flex; gap: .6rem; flex-wrap: wrap; }
+  .qitems li { border: 2px solid var(--line); border-radius: 2px; padding: .15rem .55rem; font-size: .9rem; color: var(--faded); }
+  .qitems li.now { border-color: var(--amber); color: var(--ink); font-weight: 600; }
+  .qitems li.got { border-color: var(--ink); color: var(--ink); }
+  .qtext { display: flex; align-items: center; gap: .6rem; margin: 0 0 .4rem; font-size: .95rem; }
+  .qmsg { margin: .3rem 0; font-weight: 600; color: var(--amber); min-height: 1.4rem; font-size: .95rem; }
+  .linkbtn { background: none; border: 0; padding: 0; font: inherit; font-size: .85rem; color: var(--faded); text-decoration: underline; cursor: pointer; }
   .legend { color: var(--faded); font-size: .85rem; margin: .5rem 0 0; }
   .meta { color: var(--faded); font-size: .85rem; margin-top: 2.5rem; }
 
@@ -86,7 +103,7 @@
   <h1 id="name">Loading…</h1>
   <div id="stage" class="stage" role="img" aria-label="The room" hidden></div>
   <svg id="scene" viewBox="0 0 600 160" role="img" aria-label="The room"></svg>
-  <p class="legend" id="hint" hidden style="margin: 0 0 1.5rem">Walk with the arrow keys or WASD, or click where you want to go. Walk or click through a doorway to enter the next room; a boarded-up doorway means you can build there. If there is a spiral staircase, climb it for a view of the rooms around you.</p>
+  <p class="legend" id="hint" hidden style="margin: 0 0 1.5rem">Walk with the arrow keys or WASD, or click where you want to go. Walk or click through a doorway to enter the next room; a boarded-up doorway means you can build there. Spiral staircases lead up to the surface, but their hatches stay sealed until you have found the axe, the bow and the key (see the Quest panel).</p>
   <p class="desc" id="desc"></p>
   <div class="panels">
   <nav class="compass" id="compass" aria-label="Exits"></nav>
@@ -94,7 +111,14 @@
   <section class="mapwrap" aria-labelledby="mapTitle">
     <h2 id="mapTitle">Your map</h2>
     <svg id="map" role="img" aria-label="Map of the rooms you have visited"></svg>
-    <p class="legend">Rooms you've visited, carved out of solid rock. Click one to go back to it. Dashed amber paths are still unbuilt.</p>
+    <p class="legend">Rooms you've visited, carved out of solid rock. Click one to go back to it. Dashed amber paths are still unbuilt. The gold arrow points toward the item you're looking for.</p>
+    <div class="quest" id="quest">
+      <h3>Quest</h3>
+      <ul class="qitems" id="questItems"></ul>
+      <p class="qtext"><svg id="questArrow" width="30" height="30" viewBox="-15 -15 30 30" aria-hidden="true"><polygon points="0,-12 8,9 0,4 -8,9" fill="#e0a043" stroke="#7a4b00" stroke-width="1.5"/></svg><span id="questText"></span></p>
+      <p class="qmsg" id="questMsg" role="status"></p>
+      <button type="button" class="linkbtn" id="questMove">Can't reach it? Move it somewhere else</button>
+    </div>
   </section>
   </div>
 
@@ -102,8 +126,17 @@
     <h2 id="buildTitle">Build the room to the north</h2>
     <label for="rname">Room name</label>
     <input id="rname" type="text" maxlength="60" required>
-    <label for="rdesc">What do visitors see?</label>
-    <textarea id="rdesc" maxlength="600" required></textarea>
+    <fieldset id="pictureField">
+      <legend>Picture to hang on the wall (10 \u00d7 10 pixels)</legend>
+      <div class="pixwrap">
+        <div id="picGrid" class="picgrid" role="group" aria-label="Pixel picture, 10 rows of 10"></div>
+        <div>
+          <div id="picPalette" class="palette" role="group" aria-label="Colours"></div>
+          <button type="button" class="btn ghost small" id="picFill">Fill with this colour</button>
+          <button type="button" class="btn ghost small" id="picClear">Clear</button>
+        </div>
+      </div>
+    </fieldset>
     <fieldset id="design">
       <legend>Design your room</legend>
       <div id="previewStage" class="stage" aria-hidden="true" hidden></div>
@@ -148,14 +181,17 @@ const LIGHTS = {
   dark:     { label: "Darkness",         glow: "#ffffff", dim: 0.6,  floor: "#6e675a" },
 };
 const FLOORS = { flagstone: "Flagstones", planks: "Wooden planks", dirt: "Packed earth", tiles: "Chequered tiles" };
-const FEATURES = { none: "Nothing", fountain: "Fountain", statue: "Statue", pillars: "Pillars", campfire: "Campfire", table: "Feast table", staircase: "Spiral staircase to a viewing platform" };
+const FEATURES = { none: "Nothing", fountain: "Fountain", statue: "Statue", pillars: "Pillars", campfire: "Campfire", table: "Feast table", staircase: "Spiral staircase to the surface (sealed until the quest is done)" };
 const DECOR = { barrels: "Barrels", crates: "Crates", chest: "Chest", bookshelf: "Bookshelf", rug: "Rug", banners: "Banners" };
 const MAX_DECOR = 3;
+// The 16 colours of the 10 x 10 wall picture. A picture is 100 characters, one hex digit per pixel.
+const PICTURE_COLORS = ["#f4ecd8", "#1b1b1b", "#ffffff", "#c0392b", "#e67e22", "#f1c40f", "#8bc34a", "#2e7d32", "#1abc9c", "#5dade2", "#2e5aac", "#7e57c2", "#ec7fb0", "#8d5524", "#d7b98e", "#7f8c8d"];
+const COLOR_NAMES = ["Paper", "Black", "White", "Red", "Orange", "Yellow", "Light green", "Green", "Teal", "Sky blue", "Blue", "Purple", "Pink", "Brown", "Tan", "Grey"];
 
 // Optional 3D models the site owner added (see public/models/README.md). Keep going without them if the list can't load.
 const MODELS = await fetch("/api/models").then(r => r.json()).then(d => d.models || []).catch(() => []);
 for (const m of MODELS) (m.slot === "center" ? FEATURES : DECOR)[m.key] = m.label;
-const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [] };
+const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "" };
 const STEP = { north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0] };
 
 function svg(tag, attrs, ...kids) {
@@ -171,6 +207,7 @@ function cleanStyle(st) {
   out.light = st && LIGHTS[st.light] ? st.light : DEFAULT_STYLE.light;
   out.feature = st && FEATURES[st.feature] ? st.feature : DEFAULT_STYLE.feature;
   out.decor = [...new Set((st && Array.isArray(st.decor) ? st.decor : []).filter(d => DECOR[d]))].slice(0, MAX_DECOR);
+  out.picture = st && typeof st.picture === "string" && /^[0-9a-f]{100}$/.test(st.picture) ? st.picture : "";
   return out;
 }
 
@@ -320,8 +357,22 @@ function drawMap() {
     const [ux, uy] = k.split(",").map(Number);
     return svg("rect", { x: px(ux) - 5, y: py(uy) - 5, width: 10, height: 10, fill: "#1e2326", stroke: "#4a5256", "stroke-width": 1 });
   });
+  const marks = [];
+  if (quest.stage < 3 && quest.target) {   // where the item is: a marker if it's on the map, otherwise an arrow at the edge
+    const dx = quest.target.x - cx, dy = quest.target.y - cy, len = Math.hypot(dx, dy);
+    if (Math.max(Math.abs(dx), Math.abs(dy)) <= RADIUS) {
+      const x = px(quest.target.x), y = py(quest.target.y);
+      marks.push(svg("circle", { cx: x, cy: y, r: 6, fill: "#ffd45a", stroke: "#7a4b00", "stroke-width": 1.5 }),
+        svg("text", { x, y: y + 3.2, "text-anchor": "middle", "font-size": 9, "font-weight": 700, fill: "#5b3500" }, "?"));
+    } else if (len > 0) {
+      const ux = dx / len, uy = -dy / len, t = (half - 13) / Math.max(Math.abs(ux), Math.abs(uy)), ax = ux * t, ay = uy * t;
+      marks.push(svg("g", { transform: `translate(${ax} ${ay}) rotate(${Math.atan2(uy, ux) * 180 / Math.PI})` },
+        svg("polygon", { points: "10,0 -6,-8 -2,0 -6,8", fill: "#ffd45a", stroke: "#7a4b00", "stroke-width": 1.3 })),
+        svg("text", { x: ax - ux * 19, y: ay - uy * 19 + 3, "text-anchor": "middle", "font-size": 9, "font-weight": 700, fill: "#ffd45a", stroke: "#14181a", "stroke-width": 2.5, "paint-order": "stroke" }, String(Math.abs(dx) + Math.abs(dy))));
+    }
+  }
   map.replaceChildren(defs, svg("rect", { x: -half, y: -half, width: half * 2, height: half * 2, fill: "url(#mm-rock)" }),
-    ...dug, ...stubs, ...unknown, ...rooms);
+    ...dug, ...stubs, ...unknown, ...rooms, ...marks);
 }
 
 async function api(url, opts) {
@@ -366,15 +417,17 @@ function render(total, opts = {}) {
   renderScene($("scene"), current.style, "s"); // the flat picture: used if 3D isn't available
   if (view) {
     $("stage").setAttribute("aria-label", $("scene").getAttribute("aria-label"));
-    view.setRoom(current, { enterFrom: opts.enterFrom });
+    view.setRoom(current, { enterFrom: opts.enterFrom, item: itemHere() });
     // The build form can leave the page scrolled down; bring the room back into view.
     $("stage").scrollIntoView({ behavior: "auto", block: "nearest" });
   }
   $("name").textContent = current.name;       // textContent everywhere: visitors write this content
-  $("desc").textContent = current.description;
+  $("desc").textContent = current.description || ""; $("desc").hidden = !current.description;
   $("build").hidden = true;
   if (previewView) previewView.setActive(false);
   $("meta").textContent = "Position (" + current.x + ", " + current.y + "), " + total + (total === 1 ? " room" : " rooms") + " built so far. Share this page's address to send someone to this exact room.";
+  updateQuestUI();
+  if (!view && itemHere()) collectItem();   // without the 3D view there is no walking, so arriving is enough
   $("compass").replaceChildren(...DIRS.map(d => {
     if (!(d in current.exits)) { const w = document.createElement("div"); w.className = "wall " + d; w.title = "Solid wall"; return w; }
     const b = document.createElement("button");
@@ -382,7 +435,7 @@ function render(total, opts = {}) {
     b.className = "door " + d + (target === null ? " unbuilt" : "");
     b.append(d[0].toUpperCase() + d.slice(1));
     const s = document.createElement("small");
-    s.textContent = target === null ? "Unbuilt: add a room" : "Door";
+    s.textContent = target === null ? "Unbuilt: add a room" : ((current.exitNames || {})[d] || "Door");
     b.append(s);
     b.onclick = () => takeDoor(d, target);
     return b;
@@ -400,7 +453,7 @@ function openBuilder(dir) {
   if (view) view.setInputEnabled(false);
   buildDir = dir;
   $("buildTitle").textContent = "Build the room to the " + dir;
-  $("rname").value = ""; $("rdesc").value = ""; $("err").textContent = "";
+  $("rname").value = ""; $("err").textContent = "";
   const fs = $("extras");
   fs.querySelectorAll("label").forEach(l => l.remove());
   const around = (preview[dir] || {}).around || {};
@@ -463,17 +516,74 @@ function decorGroup() {
 function readStyle() {
   const pick = n => (document.querySelector(`input[name="${n}"]:checked`) || {}).value;
   const decor = [...document.querySelectorAll('input[name="decor"]:checked')].map(c => c.value);
-  return cleanStyle({ wall: pick("wall"), floor: pick("floor"), light: pick("light"), feature: pick("feature"), decor });
+  return cleanStyle({ wall: pick("wall"), floor: pick("floor"), light: pick("light"), feature: pick("feature"), decor, picture: readPicture() });
 }
 // The preview is a real 3D copy of the room when 3D works, otherwise the flat picture
 function updatePreview() {
   const style = readStyle();
-  if (previewView) previewView.setRoom({ name: $("rname").value.trim() || "Your new room", exits: { south: "preview" }, style }, {});
+  if (previewView) previewView.setRoom({ exits: { south: "preview" }, exitNames: {}, style }, {});
   else renderScene($("previewScene"), style, "p");
 }
-let nameTimer = null;
-$("rname").addEventListener("input", () => { clearTimeout(nameTimer); nameTimer = setTimeout(updatePreview, 250); });
+let previewTimer = null;
+const schedulePreview = () => { clearTimeout(previewTimer); previewTimer = setTimeout(updatePreview, 200); };
+
+// ---- the 10 x 10 pixel picture editor ----
+let pixels = new Array(100).fill(0), brush = 1, painting = false, cells = [], swatches = [];
+const readPicture = () => pixels.every(p => p === 0) ? "" : pixels.map(p => p.toString(16)).join("");
+function paintCell(i) {
+  if (pixels[i] === brush) return;
+  pixels[i] = brush; drawPicture(); schedulePreview();
+}
+function drawPicture() {
+  cells.forEach((c, i) => {
+    c.style.background = PICTURE_COLORS[pixels[i]];
+    c.setAttribute("aria-label", `Row ${Math.floor(i / 10) + 1}, column ${i % 10 + 1}, ${COLOR_NAMES[pixels[i]]}`);
+  });
+}
+function initPicture() {
+  pixels = new Array(100).fill(0); brush = 1; painting = false;
+  const grid = $("picGrid");
+  if (!cells.length) {
+    for (let i = 0; i < 100; i++) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "px"; b.dataset.i = i; b.tabIndex = i === 0 ? 0 : -1;
+      b.onclick = () => paintCell(i);   // keyboard: Enter or Space paints the focused pixel
+      cells.push(b); grid.append(b);
+    }
+    grid.addEventListener("pointerdown", e => {
+      const c = e.target.closest(".px"); if (!c) return;
+      e.preventDefault(); painting = true; paintCell(+c.dataset.i);
+    });
+    grid.addEventListener("pointermove", e => {
+      if (!painting) return;
+      const c = document.elementFromPoint(e.clientX, e.clientY);
+      if (c && c.classList.contains("px")) paintCell(+c.dataset.i);
+    });
+    addEventListener("pointerup", () => { painting = false; });
+    addEventListener("pointercancel", () => { painting = false; });
+    grid.addEventListener("keydown", e => {   // arrow keys move between pixels
+      const i = +e.target.dataset.i, step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -10, ArrowDown: 10 }[e.key];
+      if (step === undefined || isNaN(i)) return;
+      e.preventDefault(); e.stopPropagation();
+      const j = i + step;
+      if (j < 0 || j > 99 || (step === 1 && i % 10 === 9) || (step === -1 && i % 10 === 0)) return;
+      cells[i].tabIndex = -1; cells[j].tabIndex = 0; cells[j].focus();
+    });
+    PICTURE_COLORS.forEach((col, k) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "sw"; b.style.background = col; b.title = COLOR_NAMES[k]; b.setAttribute("aria-label", COLOR_NAMES[k]);
+      b.onclick = () => { brush = k; swatches.forEach((s, j) => s.setAttribute("aria-pressed", j === k)); };
+      swatches.push(b); $("picPalette").append(b);
+    });
+    $("picFill").onclick = () => { pixels.fill(brush); drawPicture(); schedulePreview(); };
+    $("picClear").onclick = () => { pixels.fill(0); drawPicture(); schedulePreview(); };
+  }
+  swatches.forEach((s, j) => s.setAttribute("aria-pressed", j === brush));
+  drawPicture();
+}
+
 function initDesign() {
+  initPicture();
   $("designGroups").replaceChildren(
     group("wall", "Walls", WALLS, true), group("floor", "Floor", FLOORS), group("light", "Lighting", LIGHTS),
     group("feature", "In the middle of the room", FEATURES), decorGroup());
@@ -489,7 +599,7 @@ $("build").onsubmit = async e => {
   const fromDir = buildDir;
   try {
     const { room } = await api("/api/rooms", {
-      fromId: current.id, direction: buildDir, name: $("rname").value, description: $("rdesc").value, style: readStyle(), openExits
+      fromId: current.id, direction: buildDir, name: $("rname").value, style: readStyle(), openExits
     });
     go(room.id, { enterFrom: OPPOSITE[fromDir] }); // walk into the room you just built
   } catch (err) {
@@ -503,6 +613,69 @@ async function start() {
 }
 window.addEventListener("popstate", () => { const id = location.hash.slice(1); id ? go(id) : start(); });
 
+// ---- the quest: find the axe, then the bow, then the key -----------------------------------
+// Each visitor has their own quest, kept in this browser. Every item is hidden exactly QUEST_DISTANCE squares
+// (rooms) away: the first from the entrance, the next ones from wherever you picked up the last.
+const ITEMS = [{ key: "axe", icon: "\u{1FA93}", label: "Axe" }, { key: "bow", icon: "\u{1F3F9}", label: "Bow" }, { key: "key", icon: "\u{1F5DD}\uFE0F", label: "Key" }];
+const QUEST_DISTANCE = 10;
+const DIRECTION_NAMES = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
+function pickTarget(x, y) {
+  const dx = Math.floor(Math.random() * (2 * QUEST_DISTANCE + 1)) - QUEST_DISTANCE;
+  const dy = (QUEST_DISTANCE - Math.abs(dx)) * (Math.random() < 0.5 ? -1 : 1);
+  return { x: x + dx, y: y + dy };
+}
+function newQuest(stage, x, y) {
+  const q = { stage, target: stage < ITEMS.length ? pickTarget(x, y) : null };
+  try { localStorage.setItem("maze-quest", JSON.stringify(q)); } catch {}
+  return q;
+}
+function loadQuest() {
+  try {
+    const q = JSON.parse(localStorage.getItem("maze-quest"));
+    const ok = q && Number.isInteger(q.stage) && q.stage >= 0 && q.stage <= ITEMS.length &&
+      (q.stage === ITEMS.length || (q.target && Number.isInteger(q.target.x) && Number.isInteger(q.target.y)));
+    if (ok) return q;
+  } catch {}
+  return newQuest(0, 0, 0);   // a new game starts at the entrance
+}
+let quest = loadQuest();
+const questDone = () => quest.stage >= ITEMS.length;
+const itemHere = () => (!questDone() && quest.target && current && quest.target.x === current.x && quest.target.y === current.y) ? ITEMS[quest.stage].key : null;
+
+function updateQuestUI() {
+  $("questItems").replaceChildren(...ITEMS.map((it, i) => {
+    const li = document.createElement("li");
+    li.className = i < quest.stage ? "got" : i === quest.stage ? "now" : "";
+    li.textContent = it.icon + " " + it.label + (i < quest.stage ? " \u2713" : "");
+    return li;
+  }));
+  if (questDone()) {
+    $("questText").textContent = "You have all three items. The hatches above the spiral staircases are unsealed.";
+    $("questArrow").style.display = "none"; $("questMove").hidden = true; return;
+  }
+  $("questMove").hidden = false; $("questArrow").style.display = "";
+  const dx = quest.target.x - current.x, dy = quest.target.y - current.y, name = ITEMS[quest.stage].label.toLowerCase();
+  if (!dx && !dy) { $("questText").textContent = "The " + name + " is in this room!"; $("questArrow").style.display = "none"; return; }
+  const angle = Math.atan2(dx, dy) * 180 / Math.PI;     // 0 = north, 90 = east
+  $("questArrow").style.transform = `rotate(${angle}deg)`;
+  const dir = DIRECTION_NAMES[(Math.round(angle / 45) + 8) % 8], n = Math.abs(dx) + Math.abs(dy);
+  $("questText").textContent = `Find the ${name}: ${n} square${n === 1 ? "" : "s"} away, to the ${dir}.`;
+}
+function collectItem() {
+  const found = ITEMS[quest.stage]; if (!found) return;
+  quest = newQuest(quest.stage + 1, current.x, current.y);   // the next item is hidden 10 squares from here
+  const msg = questDone() ? `You found the ${found.label.toLowerCase()}! You have all three items: the hatches above the spiral staircases are now unsealed.`
+    : `You found the ${found.label.toLowerCase()}! Now find the ${ITEMS[quest.stage].label.toLowerCase()}.`;
+  $("questMsg").textContent = msg;
+  if (view) { view.toast(msg, 6000); view.setUnlocked(questDone()); }
+  updateQuestUI(); drawMap();
+}
+$("questMove").onclick = () => {
+  quest = newQuest(quest.stage, current.x, current.y);
+  $("questMsg").textContent = "The " + ITEMS[quest.stage].label.toLowerCase() + " is now hidden somewhere else, " + QUEST_DISTANCE + " squares from here.";
+  updateQuestUI(); drawMap(); if (view) view.setRoom(current, { item: itemHere() });
+};
+
 // ---- 3D view (falls back to the flat picture and buttons if anything goes wrong) ------------
 const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let view = null, previewView = null;
@@ -510,14 +683,15 @@ try {
   const { RoomView } = await import("/room3d.js");
   if (RoomView.supported()) {
     view = new RoomView($("stage"), {
-      walls: WALLS, lights: LIGHTS, models: MODELS,
+      walls: WALLS, lights: LIGHTS, models: MODELS, pictureColors: PICTURE_COLORS,
+      onItem: () => collectItem(),
       onExit: (dir, id) => go(id, { enterFrom: OPPOSITE[dir] }),
       onUnbuilt: dir => openBuilder(dir),
-      getVista: () => api("/api/rooms/" + encodeURIComponent(current.id) + "/vista"),
     });
     $("stage").hidden = false; $("scene").style.display = "none"; $("hint").hidden = false; document.body.classList.add("has3d");
     // a second, non-interactive copy of the room for the build form's live preview
-    previewView = new RoomView($("previewStage"), { walls: WALLS, lights: LIGHTS, models: MODELS, preview: true });
+    view.setUnlocked(questDone());
+    previewView = new RoomView($("previewStage"), { walls: WALLS, lights: LIGHTS, models: MODELS, pictureColors: PICTURE_COLORS, preview: true });
     previewView.setActive(false);
     $("previewStage").hidden = false; $("previewScene").style.display = "none";
   }

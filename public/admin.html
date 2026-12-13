@@ -58,6 +58,14 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
+const PICTURE_COLORS = ["#f4ecd8", "#1b1b1b", "#ffffff", "#c0392b", "#e67e22", "#f1c40f", "#8bc34a", "#2e7d32", "#1abc9c", "#5dade2", "#2e5aac", "#7e57c2", "#ec7fb0", "#8d5524", "#d7b98e", "#7f8c8d"];
+function pictureCanvas(pic, size) {
+  const c = document.createElement("canvas"); c.width = c.height = 10; c.style.cssText = `width:${size}px;height:${size}px;image-rendering:pixelated;border:2px solid var(--line);float:right;margin-left:.75rem`;
+  c.setAttribute("role", "img"); c.setAttribute("aria-label", "Picture drawn by the builder");
+  const g = c.getContext("2d");
+  for (let i = 0; i < 100; i++) { g.fillStyle = PICTURE_COLORS[parseInt(pic[i], 16)] || PICTURE_COLORS[0]; g.fillRect(i % 10, (i / 10) | 0, 1, 1); }
+  return c;
+}
 let pw = sessionStorage.getItem("maze-admin") || "", rooms = [], options = {}, maxDecor = 3, limits = { name: 60, description: 600 };
 
 async function call(method, url, body) {
@@ -96,7 +104,7 @@ function draw() {
     const a = document.createElement("div"); a.className = "actions";
     const edit = document.createElement("button"); edit.textContent = "Edit";
     edit.onclick = () => editCard(r, box);
-    const clear = document.createElement("button"); clear.textContent = "Clear text";
+    const clear = document.createElement("button"); clear.textContent = "Clear name and picture";
     clear.onclick = () => act(r, "clear");
     a.append(edit, clear);
     if (!r.isStart) {
@@ -104,7 +112,9 @@ function draw() {
       del.onclick = () => act(r, "delete");
       a.append(del);
     }
-    box.append(h, m, p, a);
+    box.append(h);
+    if (r.style && r.style.picture) box.append(pictureCanvas(r.style.picture, 70));
+    box.append(m, p, a);
     return box;
   }));
   if (shown.length > 200) {
@@ -140,26 +150,31 @@ function editCard(r, box) {
     l.append(c, v[0].toUpperCase() + v.slice(1)); decorBox.append(l); return c;
   });
   const decorTitle = document.createElement("label"); decorTitle.textContent = "Decorations (up to " + maxDecor + ")";
+  const hasPicture = !!(r.style && r.style.picture);
+  const removePicLabel = document.createElement("label"); removePicLabel.style.cssText = "display:flex;gap:.4rem;font-weight:400";
+  const removePic = document.createElement("input"); removePic.type = "checkbox";
+  removePicLabel.append(removePic, "Remove the picture from this room");
   const msg = document.createElement("div"); msg.className = "error"; msg.setAttribute("role", "alert");
   const save = document.createElement("button"); save.className = "primary"; save.textContent = "Save changes";
   const cancel = document.createElement("button"); cancel.textContent = "Cancel"; cancel.onclick = draw;
   save.onclick = async () => {
     const style = {}; for (const k in selects) style[k] = selects[k].value;
     style.decor = decorBoxes.filter(c => c.checked).map(c => c.value);
+    if (hasPicture) style.picture = removePic.checked ? "" : r.style.picture;
     const { res, data } = await call("PUT", "/api/admin/rooms/" + r.id, { name: name.value, description: desc.value, style });
     if (!res.ok) { msg.textContent = data.error || "Couldn't save."; return; }
     load();
   };
   const actions = document.createElement("div"); actions.className = "actions"; actions.append(save, cancel);
   const title = document.createElement("h3"); title.textContent = "Editing (" + r.x + ", " + r.y + ")";
-  box.replaceChildren(title, ...field("Name", name), ...field("Description", desc), grid, decorTitle, decorBox, msg, actions);
+  box.replaceChildren(title, ...field("Name", name), ...field("Description (optional, older rooms only)", desc), grid, decorTitle, decorBox, ...(hasPicture ? [removePicLabel] : []), msg, actions);
   name.focus();
 }
 
 async function act(r, what) {
   $("err").textContent = "";
   if (what === "clear") {
-    if (!confirm("Replace this room's text with a neutral message? The room stays in the maze.")) return;
+    if (!confirm("Replace this room's name and picture with neutral ones? The room stays in the maze.")) return;
     await call("POST", "/api/admin/rooms/" + r.id + "/clear");
   } else {
     if (!confirm("Delete \"" + r.name + "\"? Doors into it become unbuilt paths again.")) return;
