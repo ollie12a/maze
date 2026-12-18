@@ -66,6 +66,21 @@
   .qtext { display: flex; align-items: center; gap: .6rem; margin: 0 0 .4rem; font-size: .95rem; }
   .qmsg { margin: .3rem 0; font-weight: 600; color: var(--amber); min-height: 1.4rem; font-size: .95rem; }
   .linkbtn { background: none; border: 0; padding: 0; font: inherit; font-size: .85rem; color: var(--faded); text-decoration: underline; cursor: pointer; }
+  .audiobar { display: flex; gap: 1.25rem; margin: 0 0 1rem; font-size: .9rem; }
+  .audiobar label { display: inline-flex; gap: .4rem; align-items: center; cursor: pointer; }
+  .cpicker { margin: .75rem 0 0; }
+  .cpicker > span { font-weight: 600; display: block; }
+  .cprow { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; margin-top: .3rem; }
+  .cprow input[type=color] { width: 2.4rem; height: 1.9rem; padding: 0; border: 2px solid var(--line); background: none; cursor: pointer; }
+  .cpick { display: grid; grid-template-areas: ". n ." "w c e" ". s ."; grid-template-columns: repeat(3, 6.6rem); gap: .4rem; margin: .5rem 0; }
+  .cp { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .1rem; min-height: 3.6rem; padding: .3rem; border: 2px dashed var(--amber); background: transparent; color: var(--amber); border-radius: 2px; cursor: pointer; font: 600 .8rem var(--sans); }
+  .cp .arr { font-size: 1.3rem; line-height: 1; }
+  .cp[data-state="open"] { background: var(--amber); color: var(--paper); border-style: solid; }
+  .cp[data-state="closed"] { border-color: var(--faded); color: var(--faded); background: repeating-linear-gradient(45deg, transparent 0 6px, var(--line) 6px 7px); }
+  .cp:disabled { cursor: not-allowed; border-style: solid; border-color: var(--line); color: var(--faded); background: transparent; }
+  .cp:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+  .cp.n { grid-area: n; } .cp.s { grid-area: s; } .cp.e { grid-area: e; } .cp.w { grid-area: w; }
+  .cc { grid-area: c; display: flex; align-items: center; justify-content: center; font: .8rem var(--serif); color: var(--faded); text-align: center; }
   .legend { color: var(--faded); font-size: .85rem; margin: .5rem 0 0; }
   .meta { color: var(--faded); font-size: .85rem; margin-top: 2.5rem; }
 
@@ -103,6 +118,10 @@
   <h1 id="name">Loading…</h1>
   <div id="stage" class="stage" role="img" aria-label="The room" hidden></div>
   <svg id="scene" viewBox="0 0 600 160" role="img" aria-label="The room"></svg>
+  <div class="audiobar" id="audiobar" hidden>
+    <label><input type="checkbox" id="sfxOn"> Sound effects</label>
+    <label><input type="checkbox" id="musicOn"> Music</label>
+  </div>
   <p class="legend" id="hint" hidden style="margin: 0 0 1.5rem">Walk with the arrow keys or WASD, or click where you want to go. Walk or click through a doorway to enter the next room; a boarded-up doorway means you can build there. Spiral staircases lead up to the surface, but their hatches stay sealed until you have found the axe, the bow and the key (see the Quest panel).</p>
   <p class="desc" id="desc"></p>
   <div class="panels">
@@ -126,8 +145,10 @@
     <h2 id="buildTitle">Build the room to the north</h2>
     <label for="rname">Room name</label>
     <input id="rname" type="text" maxlength="60" required>
+    <label for="rdesc">Description (optional)</label>
+    <textarea id="rdesc" maxlength="600" rows="3"></textarea>
     <fieldset id="pictureField">
-      <legend>Picture to hang on the wall (10 \u00d7 10 pixels)</legend>
+      <legend>Picture to hang on the wall (10 &times; 10 pixels)</legend>
       <div class="pixwrap">
         <div id="picGrid" class="picgrid" role="group" aria-label="Pixel picture, 10 rows of 10"></div>
         <div>
@@ -145,6 +166,8 @@
     </fieldset>
     <fieldset id="extras">
       <legend>Paths leading out of your room</legend>
+      <p class="legend" style="margin:.25rem 0 0">Click a direction to open a path or close it off.</p>
+      <div id="cpick" class="cpick" role="group" aria-label="Paths out of your room"></div>
     </fieldset>
     <p class="legend" id="note"></p>
     <div class="error" id="err" role="alert"></div>
@@ -184,6 +207,9 @@ const FLOORS = { flagstone: "Flagstones", planks: "Wooden planks", dirt: "Packed
 const FEATURES = { none: "Nothing", fountain: "Fountain", statue: "Statue", pillars: "Pillars", campfire: "Campfire", table: "Feast table", staircase: "Spiral staircase to the surface (sealed until the quest is done)" };
 const DECOR = { barrels: "Barrels", crates: "Crates", chest: "Chest", bookshelf: "Bookshelf", rug: "Rug", banners: "Banners" };
 const MAX_DECOR = 3;
+const WALLPAPERS = { none: "None (bare stone)", plain: "Plain", stripes: "Stripes", diamonds: "Diamonds", dots: "Dots" };
+const MUSIC = { none: "Silence", harp: "Harp", tavern: "Tavern jig", dungeon: "Dungeon drone", chimes: "Wind chimes", march: "Marching drums", lullaby: "Lullaby waltz" };
+const PRESET_COLORS = ["#f4ecd8", "#d9c9a8", "#e8b4b8", "#b8d4b0", "#a9c9e8", "#c9b8e8", "#f0d078", "#c97b5a", "#2f4a7a", "#2f5a3f", "#3a3f44", "#b03a48"];
 // The 16 colours of the 10 x 10 wall picture. A picture is 100 characters, one hex digit per pixel.
 const PICTURE_COLORS = ["#f4ecd8", "#1b1b1b", "#ffffff", "#c0392b", "#e67e22", "#f1c40f", "#8bc34a", "#2e7d32", "#1abc9c", "#5dade2", "#2e5aac", "#7e57c2", "#ec7fb0", "#8d5524", "#d7b98e", "#7f8c8d"];
 const COLOR_NAMES = ["Paper", "Black", "White", "Red", "Orange", "Yellow", "Light green", "Green", "Teal", "Sky blue", "Blue", "Purple", "Pink", "Brown", "Tan", "Grey"];
@@ -191,7 +217,7 @@ const COLOR_NAMES = ["Paper", "Black", "White", "Red", "Orange", "Yellow", "Ligh
 // Optional 3D models the site owner added (see public/models/README.md). Keep going without them if the list can't load.
 const MODELS = await fetch("/api/models").then(r => r.json()).then(d => d.models || []).catch(() => []);
 for (const m of MODELS) (m.slot === "center" ? FEATURES : DECOR)[m.key] = m.label;
-const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "" };
+const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "", wallpaper: "none", paper: "#d9c9a8", tileA: "", tileB: "", music: "none" };
 const STEP = { north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0] };
 
 function svg(tag, attrs, ...kids) {
@@ -208,6 +234,10 @@ function cleanStyle(st) {
   out.feature = st && FEATURES[st.feature] ? st.feature : DEFAULT_STYLE.feature;
   out.decor = [...new Set((st && Array.isArray(st.decor) ? st.decor : []).filter(d => DECOR[d]))].slice(0, MAX_DECOR);
   out.picture = st && typeof st.picture === "string" && /^[0-9a-f]{100}$/.test(st.picture) ? st.picture : "";
+  out.wallpaper = st && WALLPAPERS[st.wallpaper] ? st.wallpaper : DEFAULT_STYLE.wallpaper;
+  out.music = st && MUSIC[st.music] ? st.music : DEFAULT_STYLE.music;
+  const hex = (v, fallback) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : fallback;
+  out.paper = hex(st && st.paper, DEFAULT_STYLE.paper); out.tileA = hex(st && st.tileA, ""); out.tileB = hex(st && st.tileB, "");
   return out;
 }
 
@@ -417,6 +447,7 @@ function render(total, opts = {}) {
   renderScene($("scene"), current.style, "s"); // the flat picture: used if 3D isn't available
   if (view) {
     $("stage").setAttribute("aria-label", $("scene").getAttribute("aria-label"));
+    view.setActive(true);
     view.setRoom(current, { enterFrom: opts.enterFrom, item: itemHere() });
     // The build form can leave the page scrolled down; bring the room back into view.
     $("stage").scrollIntoView({ behavior: "auto", block: "nearest" });
@@ -427,6 +458,7 @@ function render(total, opts = {}) {
   if (previewView) previewView.setActive(false);
   $("meta").textContent = "Position (" + current.x + ", " + current.y + "), " + total + (total === 1 ? " room" : " rooms") + " built so far. Share this page's address to send someone to this exact room.";
   updateQuestUI();
+  if (audio) audio.setMusic(current.style.music || "none");   // each room plays its own music
   if (!view && itemHere()) collectItem();   // without the 3D view there is no walking, so arriving is enough
   $("compass").replaceChildren(...DIRS.map(d => {
     if (!(d in current.exits)) { const w = document.createElement("div"); w.className = "wall " + d; w.title = "Solid wall"; return w; }
@@ -435,7 +467,7 @@ function render(total, opts = {}) {
     b.className = "door " + d + (target === null ? " unbuilt" : "");
     b.append(d[0].toUpperCase() + d.slice(1));
     const s = document.createElement("small");
-    s.textContent = target === null ? "Unbuilt: add a room" : ((current.exitNames || {})[d] || "Door");
+    s.textContent = target === null ? "Unbuilt: add a room" : (current.exitNames && current.exitNames[d] ? "To " + current.exitNames[d] : "Door");
     b.append(s);
     b.onclick = () => takeDoor(d, target);
     return b;
@@ -449,29 +481,41 @@ function takeDoor(d, target) {
   else go(target, { enterFrom: OPPOSITE[d] });
 }
 
+// The compass for choosing which paths lead out of the new room
+const ARROWS = { north: "\u25B2", east: "\u25B6", south: "\u25BC", west: "\u25C0" };
+function buildCompass(enterDir, around) {
+  const cp = $("cpick"); cp.replaceChildren();
+  const centre = document.createElement("div"); centre.className = "cc"; centre.textContent = "Your new room"; cp.append(centre);
+  const SHORT = { north: "n", east: "e", south: "s", west: "w" };
+  for (const d of DIRS) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "cp " + SHORT[d]; b.dataset.dir = d;
+    const arr = document.createElement("span"), txt = document.createElement("span"); arr.className = "arr"; arr.textContent = ARROWS[d]; arr.setAttribute("aria-hidden", "true");
+    b.append(arr, txt);
+    const name = d[0].toUpperCase() + d.slice(1);
+    const setState = (state, text) => {
+      b.dataset.state = state; txt.textContent = text;
+      b.setAttribute("aria-label", `${name}: ${text.toLowerCase()}`);
+      if (state === "open" || state === "closed") b.setAttribute("aria-pressed", state === "open");
+    };
+    if (d === OPPOSITE[enterDir]) { setState("entry", "You came from here"); b.disabled = true; }
+    else if (around[d] === "join") { setState("join", "Joins a room"); b.disabled = true; }
+    else if (around[d] === "wall") { setState("blocked", "Blocked by a wall"); b.disabled = true; }
+    else { setState("open", name + ": open"); b.onclick = () => setState(b.dataset.state === "open" ? "closed" : "open", b.dataset.state === "open" ? name + ": wall" : name + ": open"); }
+    cp.append(b);
+  }
+}
+const readExits = () => [...$("cpick").querySelectorAll('.cp[data-state="open"]')].map(b => b.dataset.dir);
+
 function openBuilder(dir) {
-  if (view) view.setInputEnabled(false);
+  if (view) { view.setInputEnabled(false); view.setActive(false); }   // the room view rests while you design
   buildDir = dir;
   $("buildTitle").textContent = "Build the room to the " + dir;
-  $("rname").value = ""; $("err").textContent = "";
-  const fs = $("extras");
-  fs.querySelectorAll("label").forEach(l => l.remove());
+  $("rname").value = ""; $("rdesc").value = ""; $("err").textContent = "";
   const around = (preview[dir] || {}).around || {};
   deadEndOk = (preview[dir] || {}).deadEndOk !== false;
   $("note").textContent = deadEndOk ? "" : "The maze needs more open paths right now, so leave at least one open from your room.";
-  DIRS.filter(d => d !== OPPOSITE[dir]).forEach(d => {
-    const l = document.createElement("label");
-    if (around[d] === "join") {
-      l.textContent = "The " + d + " path will join an existing room.";
-    } else if (around[d] === "wall") {
-      return; // a room already sits there with a wall facing this spot
-    } else {
-      const c = document.createElement("input");
-      c.type = "checkbox"; c.value = d; c.checked = true;
-      l.append(c, d[0].toUpperCase() + d.slice(1));
-    }
-    fs.append(l);
-  });
+  buildCompass(dir, around);
   initDesign();
   $("build").hidden = false;
   $("build").scrollIntoView({ behavior: REDUCED_MOTION ? "auto" : "smooth", block: "nearest" });
@@ -484,14 +528,14 @@ function swatch(key) {
     svg("rect", { width: 28, height: 18, fill: `url(#sw-${key})` }));
   return s;
 }
-function group(name, title, options, withSwatch) {
+function group(name, title, options, withSwatch, onPick) {
   const box = document.createElement("div"); box.className = "group";
   const t = document.createElement("span"); t.textContent = title; box.append(t);
   Object.entries(options).forEach(([key, info]) => {
     const label = document.createElement("label"); label.className = "chip";
     const r = document.createElement("input");
     r.type = "radio"; r.name = name; r.value = key; r.checked = key === DEFAULT_STYLE[name];
-    r.onchange = updatePreview;
+    r.onchange = () => { updatePreview(); showPickers(); if (onPick) onPick(key); };
     label.append(r);
     if (withSwatch) label.append(swatch(key));
     label.append(typeof info === "string" ? info : info.label);
@@ -516,7 +560,10 @@ function decorGroup() {
 function readStyle() {
   const pick = n => (document.querySelector(`input[name="${n}"]:checked`) || {}).value;
   const decor = [...document.querySelectorAll('input[name="decor"]:checked')].map(c => c.value);
-  return cleanStyle({ wall: pick("wall"), floor: pick("floor"), light: pick("light"), feature: pick("feature"), decor, picture: readPicture() });
+  const floor = pick("floor"), wallpaper = pick("wallpaper");
+  return cleanStyle({ wall: pick("wall"), floor, light: pick("light"), feature: pick("feature"), decor, picture: readPicture(),
+    wallpaper, paper: pickers.paper.get(), tileA: floor === "tiles" ? pickers.tileA.get() : "", tileB: floor === "tiles" ? pickers.tileB.get() : "",
+    music: pick("music") });
 }
 // The preview is a real 3D copy of the room when 3D works, otherwise the flat picture
 function updatePreview() {
@@ -582,24 +629,56 @@ function initPicture() {
   drawPicture();
 }
 
+// A row of preset colours plus a custom colour box
+function colorPicker(title, initial) {
+  const wrap = document.createElement("div"); wrap.className = "cpicker";
+  const t = document.createElement("span"); t.textContent = title; wrap.append(t);
+  const row = document.createElement("div"); row.className = "cprow"; wrap.append(row);
+  let value = initial;
+  const input = document.createElement("input"); input.type = "color"; input.value = initial; input.setAttribute("aria-label", title + ": choose any colour");
+  const sw = PRESET_COLORS.map(col => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "sw"; b.style.background = col; b.title = col; b.setAttribute("aria-label", title + " " + col);
+    b.onclick = () => set(col, true); row.append(b); return b;
+  });
+  function set(v, notify) { value = v; input.value = v; sw.forEach((b, i) => b.setAttribute("aria-pressed", PRESET_COLORS[i] === v)); if (notify) schedulePreview(); }
+  input.oninput = () => set(input.value, true);
+  row.append(input); set(initial, false);
+  return { el: wrap, get: () => value, set };
+}
+const pickers = {};
+function showPickers() {   // only show the colour choosers that matter for what's selected
+  const sel = n => (document.querySelector(`input[name="${n}"]:checked`) || {}).value;
+  if (pickers.paper) pickers.paper.el.hidden = !sel("wallpaper") || sel("wallpaper") === "none";
+  if (pickers.tileA) pickers.tileA.el.hidden = pickers.tileB.el.hidden = sel("floor") !== "tiles";
+}
+
 function initDesign() {
   initPicture();
+  pickers.paper = colorPicker("Wallpaper colour", "#d9c9a8");
+  pickers.tileA = colorPicker("Tile colour 1", "#f4ecd8");
+  pickers.tileB = colorPicker("Tile colour 2", "#3a3f44");
   $("designGroups").replaceChildren(
-    group("wall", "Walls", WALLS, true), group("floor", "Floor", FLOORS), group("light", "Lighting", LIGHTS),
-    group("feature", "In the middle of the room", FEATURES), decorGroup());
+    group("wall", "Walls", WALLS, true), group("wallpaper", "Wallpaper", WALLPAPERS), pickers.paper.el,
+    group("floor", "Floor", FLOORS), pickers.tileA.el, pickers.tileB.el, group("light", "Lighting", LIGHTS),
+    group("feature", "In the middle of the room", FEATURES), decorGroup(),
+    group("music", "Music for this room (click one to hear it)", MUSIC, false, key => { if (audio) { audio.unlock(); audio.setMusic(key); } }));
+  showPickers();
   if (previewView) previewView.setActive(true);
   updatePreview();
 }
 
-$("cancel").onclick = () => { $("build").hidden = true; if (previewView) previewView.setActive(false); if (view) view.cancelUnbuilt(); };
+$("cancel").onclick = () => {
+  $("build").hidden = true; if (previewView) previewView.setActive(false); if (view) { view.setActive(true); view.cancelUnbuilt(); }
+  if (audio) audio.setMusic(current.style.music || "none");   // back to this room's own music
+};
 $("build").onsubmit = async e => {
   e.preventDefault();
-  const openExits = [...$("extras").querySelectorAll("input:checked")].map(c => c.value);
+  const openExits = readExits();
   if (!deadEndOk && openExits.length === 0) { $("err").textContent = "Leave at least one path open so the maze can keep growing."; return; }
   const fromDir = buildDir;
   try {
     const { room } = await api("/api/rooms", {
-      fromId: current.id, direction: buildDir, name: $("rname").value, style: readStyle(), openExits
+      fromId: current.id, direction: buildDir, name: $("rname").value, description: $("rdesc").value, style: readStyle(), openExits
     });
     go(room.id, { enterFrom: OPPOSITE[fromDir] }); // walk into the room you just built
   } catch (err) {
@@ -612,6 +691,18 @@ async function start() {
   go(id);
 }
 window.addEventListener("popstate", () => { const id = location.hash.slice(1); id ? go(id) : start(); });
+
+// ---- sound: footsteps, pickups and the music chosen for each room (see music.js) -----------
+let audio = null;
+try {
+  const { createAudio } = await import("/music.js");
+  audio = createAudio();
+  $("sfxOn").checked = audio.prefs.sfx; $("musicOn").checked = audio.prefs.music; $("audiobar").hidden = false;
+  $("sfxOn").onchange = () => audio.setPrefs({ sfx: $("sfxOn").checked });
+  $("musicOn").onchange = () => audio.setPrefs({ music: $("musicOn").checked });
+  // browsers only allow sound once the visitor has clicked or pressed a key
+  for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => audio.unlock(), { passive: true });
+} catch (err) { console.warn("Sound unavailable.", err); }
 
 // ---- the quest: find the axe, then the bow, then the key -----------------------------------
 // Each visitor has their own quest, kept in this browser. Every item is hidden exactly QUEST_DISTANCE squares
@@ -667,6 +758,7 @@ function collectItem() {
   const msg = questDone() ? `You found the ${found.label.toLowerCase()}! You have all three items: the hatches above the spiral staircases are now unsealed.`
     : `You found the ${found.label.toLowerCase()}! Now find the ${ITEMS[quest.stage].label.toLowerCase()}.`;
   $("questMsg").textContent = msg;
+  if (audio) audio.chime();
   if (view) { view.toast(msg, 6000); view.setUnlocked(questDone()); }
   updateQuestUI(); drawMap();
 }
@@ -685,6 +777,8 @@ try {
     view = new RoomView($("stage"), {
       walls: WALLS, lights: LIGHTS, models: MODELS, pictureColors: PICTURE_COLORS,
       onItem: () => collectItem(),
+      onStep: surface => { if (audio) audio.step(surface); },
+      onSealed: () => { if (audio) audio.clunk(); },
       onExit: (dir, id) => go(id, { enterFrom: OPPOSITE[dir] }),
       onUnbuilt: dir => openBuilder(dir),
     });

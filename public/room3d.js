@@ -91,6 +91,44 @@ function stoneTextures(key, mat, seed, bw, bh, dark) {
   return out;
 }
 
+function tint(hex, f) { // f > 1 lightens toward white, f < 1 darkens
+  const n = parseInt(hex.slice(1), 16);
+  let r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  if (f >= 1) { const t = f - 1; r += (255 - r) * t; g += (255 - g) * t; b += (255 - b) * t; } else { r *= f; g *= f; b *= f; }
+  return `rgb(${Math.round(r)},${Math.round(g)},${Math.round(b)})`;
+}
+
+// Wallpaper for the inside of the walls: a pattern in the colour the builder chose
+function paperMaterial(pattern, color) {
+  const id = "paper|" + pattern + "|" + color;
+  if (cache.has(id)) return cache.get(id);
+  const S = 512, c = canvas(S), g = c.getContext("2d"), r = rng(41);
+  const dark = tint(color, 0.78), light = tint(color, 1.2);
+  g.fillStyle = color; g.fillRect(0, 0, S, S);
+  if (pattern === "stripes") {
+    for (let i = 0; i < 8; i++) {
+      g.fillStyle = i % 2 ? light : color; g.fillRect(i * 64, 0, 64, S);
+      g.fillStyle = dark; g.fillRect(i * 64, 0, 3, S);
+    }
+  } else if (pattern === "diamonds") {
+    for (let y = -1; y < 5; y++) for (let x = -1; x < 5; x++) {
+      const cx = x * 128 + (y % 2 ? 64 : 0), cy = y * 128 + 64;
+      g.beginPath(); g.moveTo(cx, cy - 58); g.lineTo(cx + 42, cy); g.lineTo(cx, cy + 58); g.lineTo(cx - 42, cy); g.closePath();
+      g.fillStyle = light; g.fill(); g.strokeStyle = dark; g.lineWidth = 3; g.stroke();
+      g.fillStyle = dark; g.beginPath(); g.arc(cx, cy, 5, 0, 7); g.fill();
+    }
+  } else if (pattern === "dots") {
+    for (let y = -1; y < 9; y++) for (let x = -1; x < 9; x++) {
+      g.fillStyle = light; g.beginPath(); g.arc(x * 64 + (y % 2 ? 32 : 0), y * 64 + 32, 13, 0, 7); g.fill();
+      g.strokeStyle = dark; g.lineWidth = 2; g.stroke();
+    }
+  }
+  for (let i = 0; i < 1800; i++) { g.fillStyle = r() < 0.5 ? "rgba(0,0,0,.05)" : "rgba(255,255,255,.05)"; g.fillRect(r() * S, r() * S, 1 + r() * 2, 1 + r() * 2); }
+  const tex = new THREE.CanvasTexture(c); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.anisotropy = 4; tex.colorSpace = THREE.SRGBColorSpace; share(tex);
+  const mat = share(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 }));
+  cache.set(id, mat); return mat;
+}
+
 function makeTexture(canvasA, canvasB) {
   const map = new THREE.CanvasTexture(canvasA), bump = canvasB ? new THREE.CanvasTexture(canvasB) : null;
   for (const t of [map, bump]) if (t) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; share(t); }
@@ -99,8 +137,8 @@ function makeTexture(canvasA, canvasB) {
 }
 
 // Floors: flagstones and chequered tiles borrow the wall's colours; planks and earth are their own thing.
-function floorTextures(type, wallKey, wallMat) {
-  const id = "floor-" + type + (type === "planks" || type === "dirt" ? "" : wallKey);
+function floorTextures(type, wallKey, wallMat, tileA, tileB) {
+  const id = "floor-" + type + (type === "planks" || type === "dirt" ? "" : wallKey) + (type === "tiles" ? (tileA || "") + (tileB || "") : "");
   if (cache.has(id)) return cache.get(id);
   let out;
   if (type === "flagstone") out = stoneTextures("floor" + wallKey, wallMat, 29, 128, 128, 0.62);
@@ -128,9 +166,11 @@ function floorTextures(type, wallKey, wallMat) {
         bg.fillStyle = "#d8d8d8"; bg.beginPath(); bg.ellipse(x, y, w, w * 0.7, 0, 0, 7); bg.fill(); }
     } else { // tiles
       const N = 8, ts = S / N;
+      const colA = tileA || shade(wallMat.shades[0], 1.15), colB = tileB || shade(wallMat.shades[2], 0.55);
+      const grout = tileB ? tint(tileB, 0.6) : wallMat.mortar;   // the lines between the tiles
       for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
-        g.fillStyle = shade((i + j) % 2 ? wallMat.shades[0] : wallMat.shades[2], (i + j) % 2 ? 1.15 : 0.55); g.fillRect(i * ts, j * ts, ts, ts);
-        g.strokeStyle = wallMat.mortar; g.lineWidth = 3; g.strokeRect(i * ts, j * ts, ts, ts);
+        g.fillStyle = (i + j) % 2 ? colA : colB; g.fillRect(i * ts, j * ts, ts, ts);
+        g.strokeStyle = grout; g.lineWidth = 3; g.strokeRect(i * ts, j * ts, ts, ts);
       }
       for (let i = 0; i < 1800; i++) { g.fillStyle = r() < 0.5 ? "rgba(0,0,0,.08)" : "rgba(255,255,255,.06)"; g.fillRect(r() * S, r() * S, 1 + r() * 3, 1 + r() * 2); }
     }
@@ -306,10 +346,12 @@ function buildRoom(room, palettes, opts = {}) {
   let stairs = null;
   const wt = stoneTextures("wall" + style.wall, wallMat, 11, 64, 32, 1);
   const floorType = style.floor || "flagstone";
-  const ft = floorTextures(floorType, style.wall, wallMat);
+  const ft = floorTextures(floorType, style.wall, wallMat, style.tileA, style.tileB);
   const wall = share(new THREE.MeshStandardMaterial({ map: wt.map, bumpMap: wt.bump, bumpScale: 3, roughness: 0.95 }));
   const floorMat = share(new THREE.MeshStandardMaterial({ map: ft.map, bumpMap: ft.bump, bumpScale: 2, roughness: floorType === "tiles" ? 0.6 : 0.9 }));
   const wood = share(std(0x5a3b22)), grey = share(std(0x8f959a)), darkStone = share(std(0x2a2b30));
+  const paper = style.wallpaper && style.wallpaper !== "none" ? paperMaterial(style.wallpaper, style.paper || "#d9c9a8") : null;
+  const wallFaces = paper ? [wall, wall, wall, wall, wall, paper] : wall;   // the 6th face of a box is the one facing into the room
 
   // Floor
   const floorGeo = new THREE.PlaneGeometry(HALF * 2, HALF * 2);
@@ -339,7 +381,7 @@ function buildRoom(room, palettes, opts = {}) {
     const g = new THREE.Group();            // local +z points out of the room, local z = 0 is the inside face
     g.position.set(ox * HALF, 0, oz * HALF); g.rotation.y = Math.atan2(ox, oz);
     group.add(g);
-    const piece = (w, hh, x, y) => { const m = block(w, hh, T, wall); m.position.set(x, y, T / 2); g.add(m); };
+    const piece = (w, hh, x, y) => { const m = block(w, hh, T, wallFaces); m.position.set(x, y, T / 2); g.add(m); };
     if (!state) { piece(len, h, 0, h / 2); continue; }
 
     const side_w = (len - DOOR_W) / 2;
@@ -371,7 +413,7 @@ function buildRoom(room, palettes, opts = {}) {
       const next = room.exitNames && room.exitNames[side];
       if (next) {
         const sideways = side === "east" || side === "west";
-        const sign = nameSprite(next, sideways ? 2.2 : 3.0);
+        const sign = nameSprite("To " + next, sideways ? 2.2 : 3.0);
         sign.position.set(0, side === "south" ? FRONT_H + 0.65 : DOOR_H + 0.5, side === "south" ? 0.5 : sideways ? -1.5 : -0.9); g.add(sign);
       }
     } else {
@@ -620,7 +662,7 @@ function buildRoom(room, palettes, opts = {}) {
     item = { kind: opts.item, x: ITEM_SPOT[0], z: ITEM_SPOT[1], group: it.group, taken: false };
   }
 
-  return { group, colliders, doors, ticks, stairs, item, ambient, lantern: style.light === "dark" ? 24 : 3, lightColor: L.glow };
+  return { group, colliders, doors, ticks, stairs, item, floor: floorType, ambient, lantern: style.light === "dark" ? 24 : 3, lightColor: L.glow };
 }
 
 
@@ -631,8 +673,8 @@ export class RoomView {
     catch { return false; }
   }
 
-  constructor(container, { walls, lights, models = [], pictureColors = [], onExit, onUnbuilt, onItem, onSurface, preview = false }) {
-    this.container = container; this.palettes = { walls, lights, picture: pictureColors, models: new Map(models.map(m => [m.key, m])) }; this.preview = preview; this.onExit = onExit; this.onUnbuilt = onUnbuilt; this.onItem = onItem; this.onSurface = onSurface; this.unlocked = false;
+  constructor(container, { walls, lights, models = [], pictureColors = [], onExit, onUnbuilt, onItem, onSurface, onStep, onSealed, preview = false }) {
+    this.container = container; this.palettes = { walls, lights, picture: pictureColors, models: new Map(models.map(m => [m.key, m])) }; this.preview = preview; this.onExit = onExit; this.onUnbuilt = onUnbuilt; this.onItem = onItem; this.onSurface = onSurface; this.onStep = onStep; this.onSealed = onSealed; this.unlocked = false;
     this.reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
@@ -895,7 +937,7 @@ export class RoomView {
         const d = Math.hypot(this.pos.x, this.pos.z - FOOT_R);
         if (this.armedStairs && this.mode === "free" && d < 0.5) {
           if (this.unlocked) this.startClimb();
-          else { this.armedStairs = false; this.toast("The hatch at the top is sealed. Find the axe, the bow and the key first."); }
+          else { this.armedStairs = false; this.toast("The hatch at the top is sealed. Find the axe, the bow and the key first."); if (this.onSealed) this.onSealed(); }
         }
         else if (!this.armedStairs && d > 1.3) this.armedStairs = true;
       }
@@ -935,7 +977,12 @@ export class RoomView {
 
   animateHero(dt) {
     const h = this.hero, moving = this.speed > 0.3;
-    if (moving) this.walkPhase += this.speed * dt * 2.6;
+    if (moving) {
+      const before = Math.floor(this.walkPhase / Math.PI);
+      this.walkPhase += this.speed * dt * 2.6;
+      // every half turn of the walk cycle a foot lands: tell the page which kind of floor it is
+      if (!this.preview && this.onStep && Math.floor(this.walkPhase / Math.PI) !== before) this.onStep(this.heroY > 0.1 ? "planks" : (this.room ? this.room.floor : "flagstone"));
+    }
     const sw = moving ? Math.sin(this.walkPhase) : 0, k = moving ? 1 : 0;
     h.legL.rotation.x = sw * 0.75 * k; h.legR.rotation.x = -sw * 0.75 * k;
     h.armL.rotation.x = -sw * 0.65 * k; h.armR.rotation.x = sw * 0.65 * k;
