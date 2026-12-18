@@ -28,9 +28,13 @@ const BASE_OPTIONS = {
   light: ["torch", "candles", "crystals", "dark"],
   feature: ["none", "fountain", "statue", "pillars", "campfire", "table", "staircase"],
   decor: ["barrels", "crates", "chest", "bookshelf", "rug", "banners"],   // pick up to MAX_DECOR
+  wallpaper: ["none", "plain", "stripes", "diamonds", "dots"],
+  music: ["none", "harp", "tavern", "dungeon", "chimes", "march", "lullaby"],
 };
 const MAX_DECOR = 3;
-const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "" };
+// paper = wallpaper colour; tileA / tileB = chequered floor colours ("" = use the wall's own colours)
+const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "",
+                        wallpaper: "none", paper: "#d9c9a8", tileA: "", tileB: "", music: "none" };
 
 // Optional 3D models: files in public/models listed in public/models/catalog.json.
 // An entry only counts if its .glb file is really there, so a half-finished catalog can't break anything.
@@ -58,7 +62,11 @@ function styleOptions() {
 // Anything that isn't on the lists (or is missing, e.g. rooms built before an option existed) falls back to the default.
 function cleanStyle(s) {
   const opts = styleOptions(), out = {};
-  for (const k of ["wall", "floor", "light", "feature"]) out[k] = s && opts[k].includes(s[k]) ? s[k] : DEFAULT_STYLE[k];
+  for (const k of ["wall", "floor", "light", "feature", "wallpaper", "music"]) out[k] = s && opts[k].includes(s[k]) ? s[k] : DEFAULT_STYLE[k];
+  const hex = (v, fallback) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : fallback;
+  out.paper = hex(s && s.paper, DEFAULT_STYLE.paper);
+  out.tileA = hex(s && s.tileA, "");
+  out.tileB = hex(s && s.tileB, "");
   const picked = s && Array.isArray(s.decor) ? s.decor : [];
   out.decor = [...new Set(picked.filter(d => opts.decor.includes(d)))].slice(0, MAX_DECOR);
   // A 10 x 10 picture is 100 characters, each a colour number 0-f. A blank (all 0) picture means "no picture".
