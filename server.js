@@ -72,6 +72,7 @@ function cleanStyle(s) {
   // A 10 x 10 picture is 100 characters, each a colour number 0-f. A blank (all 0) picture means "no picture".
   const pic = s && typeof s.picture === "string" ? s.picture.toLowerCase() : "";
   out.picture = /^[0-9a-f]{100}$/.test(pic) && !/^0+$/.test(pic) ? pic : "";
+  if (s && /^[0-9a-f]{10}$/.test(s.run)) out.run = s.run;   // squares of one corridor share this
   return out;
 }
 const blocklist = loadBlocklist(path.join(__dirname, "blocklist.txt"));
@@ -252,6 +253,16 @@ function previewFor(room) {
   return preview;
 }
 
+// Every square of the corridor this room belongs to
+function corridorOf(room) {
+  const run = room.style && room.style.run, found = [room];
+  if (run) for (let i = 0; i < found.length; i++) for (const id of Object.values(found[i].exits)) {
+    const n = id && db.rooms[id];
+    if (n && n.style.run === run && !found.includes(n)) found.push(n);
+  }
+  return found.sort((a, b) => a.x - b.x || a.y - b.y);
+}
+
 app.get("/api/models", (_req, res) => res.json({ models }));
 
 // Places a quest item can go: built rooms, plus empty squares that building from an open path could reach.
@@ -276,7 +287,7 @@ app.get("/api/start", (_req, res) => res.json({ id: db.start }));
 app.get("/api/rooms/:id", (req, res) => {
   const room = db.rooms[req.params.id];
   if (!room) return res.status(404).json({ error: "That room doesn't exist." });
-  res.json({ room: publicRoom(room), preview: previewFor(room), totalRooms: Object.keys(db.rooms).length,
+  res.json({ cells: corridorOf(room).map(r => ({ ...publicRoom(r), preview: previewFor(r) })), room: publicRoom(room), preview: previewFor(room), totalRooms: Object.keys(db.rooms).length,
     removed: db.removed || [], // recently deleted room ids, so visitors' maps can forget them
     epoch: db.rooms[db.start].createdAt }); // changes if the maze is ever reset
 });
@@ -305,22 +316,34 @@ app.post("/api/rooms", mutate(req => {
     return fail(400, "Your text includes a word that isn't allowed here. Please reword it.");
   }
 
-  // Work out the new room's exits from what surrounds it.
-  const p = planRoom(from, direction, new Set(Array.isArray(openExits) ? openExits : []));
-  const id = crypto.randomBytes(5).toString("hex");
-  const room = { id, x: nx, y: ny, name: cleanName, description: cleanDesc, exits: p.exits, style: cleanStyle(style), createdAt: Date.now() };
+  const length = Math.max(1, Math.min(4, Math.floor(Number(req.body.length)) || 1));
+  const wanted = new Set(Array.isArray(openExits) ? openExits : []);
+  const newId = () => crypto.randomBytes(5).toString("hex");
+  const run = length > 1 ? newId() : "", look = cleanStyle({ ...style, run: "" });
+  if (run) look.run = run;
 
-  // Never let the maze run out of places to grow.
-  if (!keepsMazeGrowing(room, p.joins)) {
-    return fail(400, "The maze needs more open paths right now. Leave at least one path open from your room so others can keep building.");
+  // Add the squares one at a time, then undo them all if the build isn't allowed.
+  const before = growthPoints(), made = [];
+  const undo = () => [...made].reverse().forEach(p => revert(p.room, p.joins));
+  let last = from;
+  for (let i = 0; i < length; i++) {
+    if (byPos.has(key(last.x + DELTA[direction][0], last.y + DELTA[direction][1]))) {
+      undo(); return fail(400, "There isn't space for a corridor that long. Try a shorter one.");
+    }
+    const p = planRoom(last, direction, i < length - 1 ? new Set([...wanted, direction]) : wanted);
+    p.room = { id: newId(), x: p.nx, y: p.ny, name: cleanName, description: cleanDesc, exits: p.exits, style: { ...look }, createdAt: Date.now() };
+    commit(p.room, p.joins); made.push(p); last = p.room;
   }
-
+  const after = growthPoints();
+  undo();
+  // Never let the maze run out of places to grow.
+  if (!(after >= 1 && (after >= MIN_OPEN || after >= before))) {
+    return fail(400, "The maze needs more open paths right now. Leave at least one path open so others can keep building.");
+  }
   if (!allowBuild(req.ip)) return fail(429, "You've built a lot of rooms this hour. Try again later.");
-
-  commit(room, p.joins);
-  // Save the new room and every neighbour whose door now leads to it.
-  return { status: 201, body: { room: publicRoom(room), joined: p.joins.length - 1 },
-           changes: { upsert: [room, ...p.joins.map(([, other]) => other)] } };
+  made.forEach(p => commit(p.room, p.joins));
+  const changed = new Set(made.flatMap(p => [p.room, ...p.joins.map(j => j[1])]));
+  return { status: 201, body: { room: publicRoom(made[0].room) }, changes: { upsert: [...changed] } };
 }));
 
 // ---- admin -----------------------------------------------------------------
