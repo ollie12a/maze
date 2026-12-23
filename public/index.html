@@ -181,6 +181,9 @@
     <fieldset id="extras">
       <legend>Paths leading out of your room</legend>
       <p class="legend" style="margin:.25rem 0 0">Click a direction to open a path or close it off.</p>
+      <label for="rlen">Shape</label>
+      <select id="rlen" style="font:inherit"><option value="1">Single room</option><option value="2">Corridor, 2 squares long</option><option value="3">Corridor, 3 squares long</option><option value="4">Corridor, 4 squares long</option></select>
+      <p class="legend">A corridor runs straight ahead. Side paths you leave open appear along it wherever there is space.</p>
       <div id="cpick" class="cpick" role="group" aria-label="Paths out of your room"></div>
     </fieldset>
     <p class="legend" id="note"></p>
@@ -428,9 +431,9 @@ async function api(url, opts) {
 
 async function go(id, opts = {}) {
   try {
-    const { room, preview: pv, totalRooms, epoch: ep, removed } = await api("/api/rooms/" + encodeURIComponent(id));
+    const { room, cells, preview: pv, totalRooms, epoch: ep, removed } = await api("/api/rooms/" + encodeURIComponent(id));
     if (view) await view.fadeOut(); // no-op if a door already started the fade
-    current = room; preview = pv; buildDir = null;
+    room.cells = cells; current = room; preview = pv; buildDir = null;
     if (ep !== epoch) { epoch = ep; loadSeen(); }
     // Forget rooms a moderator deleted, and turn doors into them back into unbuilt paths.
     const gone = new Set(removed || []);
@@ -442,6 +445,7 @@ async function go(id, opts = {}) {
     for (const [d, target] of Object.entries(room.exits)) {
       if (target && seen[target]) seen[target].exits[OPPOSITE[d]] = room.id;
     }
+    for (const c of cells) seen[c.id] = { x: c.x, y: c.y, exits: c.exits, style: c.style, name: c.name };
     saveSeen();
     if (location.hash.slice(1) !== id) history.pushState(null, "", "#" + id);
     await ensureTarget().catch(() => {});
@@ -463,7 +467,7 @@ function render(total, opts = {}) {
   if (view) {
     $("stage").setAttribute("aria-label", $("scene").getAttribute("aria-label"));
     view.setActive(true);
-    view.setRoom(current, { enterFrom: opts.enterFrom, item: itemHere() });
+    view.setRoom(current, { enterFrom: opts.enterFrom, item: itemHere(), itemAt: itemCell()?.id });
     // The build form can leave the page scrolled down; bring the room back into view.
     $("stage").scrollIntoView({ behavior: "auto", block: "nearest" });
   }
@@ -525,6 +529,7 @@ const readExits = () => [...$("cpick").querySelectorAll('.cp[data-state="open"]'
 function openBuilder(dir) {
   if (view) { view.setInputEnabled(false); view.setActive(false); }   // the room view rests while you design
   buildDir = dir;
+  $("rlen").value = "1";
   if (document.fullscreenElement) document.exitFullscreen();
   document.body.classList.add("building");
   $("buildTitle").textContent = "Build the room to the " + dir;
@@ -704,7 +709,7 @@ $("build").onsubmit = async e => {
   busy(true); $("err").textContent = "";
   try {
     const { room } = await api("/api/rooms", { fromId: current.id, direction: fromDir,
-      name: $("rname").value, description: $("rdesc").value, style: readStyle(), openExits });
+      name: $("rname").value, description: $("rdesc").value, style: readStyle(), openExits, length: Number($("rlen").value) });
     await go(room.id, { enterFrom: OPPOSITE[fromDir] });
   } catch (err) { $("err").textContent = err.message; }
   busy(false);
@@ -778,7 +783,8 @@ function loadQuest() {
 }
 let quest = loadQuest();
 const questDone = () => quest.stage >= ITEMS.length;
-const itemHere = () => (!questDone() && quest.target && current && quest.target.x === current.x && quest.target.y === current.y) ? ITEMS[quest.stage].key : null;
+const itemCell = () => (!questDone() && quest.target && current) ? (current.cells || [current]).find(c => c.x === quest.target.x && c.y === quest.target.y) : null;
+const itemHere = () => itemCell() ? ITEMS[quest.stage].key : null;
 
 function updateQuestUI() {
   $("questItems").replaceChildren(...ITEMS.map((it, i) => {
@@ -823,7 +829,11 @@ try {
       onStep: surface => { if (audio) audio.step(surface); },
       onSealed: () => { if (audio) audio.clunk(); },
       onExit: (dir, id) => go(id, { enterFrom: OPPOSITE[dir] }),
-      onUnbuilt: dir => openBuilder(dir),
+      onUnbuilt: (dir, id) => {
+        const c = (current.cells || []).find(c => c.id === id);
+        if (c && id !== current.id) { current = { ...c, cells: current.cells }; preview = c.preview; }
+        openBuilder(dir);
+      },
     });
     $("stage").hidden = false; $("scene").style.display = "none"; $("hint").hidden = false; document.body.classList.add("has3d");
     // a second, non-interactive copy of the room for the build form's live preview

@@ -382,6 +382,7 @@ function buildRoom(room, palettes, opts = {}) {
     g.position.set(ox * HALF, 0, oz * HALF); g.rotation.y = Math.atan2(ox, oz);
     group.add(g);
     const piece = (w, hh, x, y) => { const m = block(w, hh, T, wallFaces); m.position.set(x, y, T / 2); g.add(m); };
+    if (opts.skip?.includes(side)) continue;   // open to the next square of a corridor
     if (!state) { piece(len, h, 0, h / 2); continue; }
 
     const side_w = (len - DOOR_W) / 2;
@@ -447,6 +448,7 @@ function buildRoom(room, palettes, opts = {}) {
   const ambient = { torch: 0.9, candles: 0.8, crystals: 0.75, dark: 0.16 }[style.light];
   if (style.light === "torch") {
     for (const [x, z] of [[-4.3, -HALF], [4.3, -HALF], [-HALF, -2.9], [HALF, -2.9]]) {
+      if (opts.skip?.includes(x === -HALF ? "west" : x === HALF ? "east" : "north")) continue;
       const inX = x === -HALF ? 0.12 : x === HALF ? -0.12 : 0, inZ = z === -HALF ? 0.12 : 0;
       const br = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.7, 8), wood); br.position.set(x + inX, 2.1, z + inZ); group.add(br);
       flame(x + inX * 2.4, 2.65, z + inZ * 2.4, 0.9, 0xffa24a, 34, 14);
@@ -666,6 +668,39 @@ function buildRoom(room, palettes, opts = {}) {
 }
 
 
+// A corridor is several squares drawn side by side. Its furnishings go in one of them, at the origin.
+function buildRun(room, palettes, opts) {
+  const cells = room.cells || [room], ids = cells.map(c => c.id);
+  const upright = cells.length > 1 && cells[0].x === cells[1].x;
+  const main = cells[upright ? cells.length - 1 : (cells.length - 1) >> 1];   // the north end has a back wall
+  const doors = {}, at = {}, box = { x0: 0, x1: 0, z0: 0, z1: 0 };
+  let out;
+  for (const c of [main, ...cells.filter(c => c !== main)]) {
+    const x = (c.x - main.x) * HALF * 2, z = (main.y - c.y) * HALF * 2;
+    const skip = SIDES.filter(d => ids.includes(c.exits[d]));
+    const style = c === main ? c.style : { ...c.style, feature: "none", decor: [], picture: "" };
+    const here = !opts.itemAt || opts.itemAt === c.id;
+    const b = buildRoom({ ...c, style }, palettes, { ...opts, skip, item: here ? opts.item : null });
+    b.group.position.set(x, 0, z);
+    for (const [side, d] of Object.entries(b.doors)) {
+      const key = c.id + ":" + side; d.hit.userData.dir = key;
+      doors[key] = { ...d, side, cx: x, cz: z, id: c.id, target: c.exits[side] };
+    }
+    if (b.item) { b.item.x += x; b.item.z += z; }
+    if (!out) out = b; else { out.group.add(b.group); out.ticks.push(...b.ticks); out.item = out.item || b.item; }
+    at[c.id] = { x, z };
+    box.x0 = Math.min(box.x0, x); box.x1 = Math.max(box.x1, x); box.z0 = Math.min(box.z0, z); box.z1 = Math.max(box.z1, z);
+  }
+  return Object.assign(out, { doors, at, box });
+}
+// where a point is relative to a doorway: how far out, and how far off centre
+function toDoor(d, x, z) {
+  const [ox, oz] = OUT[d.side], lx = x - d.cx, lz = z - d.cz;
+  return { ox, oz, depth: lx * ox + lz * oz, lat: lx * Math.abs(oz) + lz * Math.abs(ox) };
+}
+const doorPoint = (d, depth) => [d.cx + OUT[d.side][0] * depth, d.cz + OUT[d.side][1] * depth];
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
 // ---- the view ------------------------------------------------------------------------------
 export class RoomView {
   static supported() {
@@ -767,13 +802,15 @@ export class RoomView {
     const p = new THREE.Vector3();
     if (!this.raycaster.ray.intersectPlane(this.floorPlane, p)) return;
     // Clicked in the dark passage beyond a doorway (the ray lands on the floor outside the wall)? Go through it.
-    for (const side of SIDES) {
-      if (!this.room.doors[side]) continue;
-      const [ox, oz] = OUT[side], depth = p.x * ox + p.z * oz, lat = p.x * Math.abs(oz) + p.z * Math.abs(ox);
-      if (depth > HALF - 0.6 && Math.abs(lat) < DOOR_W / 2 + 0.5) return this.walkToDoor(side);
+    for (const [k, d] of Object.entries(this.room.doors)) {
+      const q = toDoor(d, p.x, p.z);
+      if (q.depth > HALF - 0.6 && q.depth < HALF + 4 && Math.abs(q.lat) < DOOR_W / 2 + 0.5) return this.walkToDoor(k);
     }
-    const lim = HALF - R - 0.1;
-    this.goTo([Math.max(-lim, Math.min(lim, p.x)), Math.max(-lim, Math.min(lim, p.z))]);
+    this.goTo(this.clamp(p.x, p.z, R + 0.1));
+  }
+  clamp(x, z, m) {
+    const b = this.room.box;
+    return [clamp(x, b.x0 - HALF + m, b.x1 + HALF - m), clamp(z, b.z0 - HALF + m, b.z1 + HALF - m)];
   }
 
   // ---- paths ----
@@ -791,21 +828,19 @@ export class RoomView {
       if (!hit) break;
       const side = ((hit.x - cur[0]) * -uz + (hit.z - cur[1]) * ux) >= 0 ? 1 : -1, rr = hit.r + R + 0.4;
       cur = [hit.x + side * uz * rr, hit.z - side * ux * rr];
-      const lim = HALF - R - 0.05;
-      cur = [Math.max(-lim, Math.min(lim, cur[0])), Math.max(-lim, Math.min(lim, cur[1]))];
+      cur = this.clamp(cur[0], cur[1], R + 0.05);
       out.push(cur);
     }
     out.push(to); return out;
   }
   goTo(p) { this.path = this.plan([this.pos.x, this.pos.z], p); }
   walkToDoor(dir) {
-    const d = this.room && this.room.doors[dir];
-    if (!d || this.mode !== "free" || !this.inputOn) return;
-    const [ox, oz] = OUT[dir], at = depth => [ox * depth, oz * depth];
-    const depthNow = this.pos.x * ox + this.pos.z * oz, lat = this.pos.x * Math.abs(oz) + this.pos.z * Math.abs(ox);
-    const final = at(d.state === "built" ? HALF + 1.4 : UNBUILT_STOP + 0.5); // aim past the stopping point so we always arrive
-    const front = at(HALF - 1.3);
-    this.path = (depthNow > HALF - 1.3 && Math.abs(lat) < LANE) ? [final] : [...this.plan([this.pos.x, this.pos.z], front), final];
+    if (!this.room || this.mode !== "free" || !this.inputOn) return;
+    const d = this.room.doors[dir] || this.room.doors[this.data.id + ":" + dir];
+    if (!d) return;
+    const q = toDoor(d, this.pos.x, this.pos.z);
+    const final = doorPoint(d, d.state === "built" ? HALF + 1.4 : UNBUILT_STOP + 0.5);
+    this.path = (q.depth > HALF - 1.3 && Math.abs(q.lat) < LANE) ? [final] : [...this.plan([this.pos.x, this.pos.z], doorPoint(d, HALF - 1.3)), final];
   }
 
   walkToStairs() {
@@ -856,30 +891,30 @@ export class RoomView {
   cancelUnbuilt() { // the builder was closed: step back from the boarded doorway
     if (!this.room) return;
     this.mode = "free"; this.armed = false; this.busy = false; this.inputOn = true;
-    const dir = this.waitingDir; if (!dir) return;
-    const [ox, oz] = OUT[dir];
-    this.path = [[ox * (HALF - 2.2), oz * (HALF - 2.2)]];
+    const d = this.room.doors[this.waitingDir];
+    if (d) this.path = [doorPoint(d, HALF - 2.2)];
   }
 
-  setRoom(room, { enterFrom, item } = {}) {
+  setRoom(room, { enterFrom, item, itemAt } = {}) {
     this.surfaceOn = false; this.surfaceExiting = false; this.surfaceUI.style.display = "none";
     this.heroY = 0; this.stairT = 0; this.armedStairs = true;
     if (this.room) { this.scene.remove(this.room.group); disposeTree(this.room.group); }
     this.data = room;
-    this.room = buildRoom(room, this.palettes, { unlocked: this.unlocked, item: this.preview ? null : item }); this.scene.add(this.room.group);
+    this.room = buildRun(room, this.palettes, { itemAt, unlocked: this.unlocked, item: this.preview ? null : item }); this.scene.add(this.room.group);
     this.hemi.intensity = this.room.ambient;
     this.hero.lantern.intensity = this.room.lantern;
     this.busy = false; this.armed = true; this.inputOn = !this.preview; this.path = []; this.waitingDir = null; this.enterTime = 0;
     const animate = !this.reduced;
     this.mode = "free";
-    const door = enterFrom && this.room.doors[enterFrom];
+    const door = enterFrom && this.room.doors[room.id + ":" + enterFrom];
     if (door && door.state === "built") {
-      const [ox, oz] = OUT[enterFrom], inside = [ox * (HALF - 1.9), oz * (HALF - 1.9)];
+      const [ox, oz] = OUT[enterFrom], inside = doorPoint(door, HALF - 1.9);
       this.facing = Math.atan2(-ox, -oz);
       if (animate) {
-        this.pos = { x: ox * (HALF + 2.2), z: oz * (HALF + 2.2) }; this.path = [inside]; this.mode = "enter";
+        const [x, z] = doorPoint(door, HALF + 2.2);
+        this.pos = { x, z }; this.path = [inside]; this.mode = "enter";
       } else this.pos = { x: inside[0], z: inside[1] };
-    } else { this.pos = { x: 0, z: 3.4 }; this.facing = 0; }
+    } else { const c = this.room.at[room.id] || { x: 0, z: 0 }; this.pos = { x: c.x, z: c.z + 3.4 }; this.facing = 0; }
     this.dollyStart = animate ? this.t : -10;
     this.fadeIn();
   }
@@ -949,29 +984,28 @@ export class RoomView {
       let dx = x - c.x, dz = z - c.z, d = Math.hypot(dx, dz); const min = c.r + R;
       if (d < min) { if (d < 1e-4) { dx = 1; dz = 0; d = 1; } x = c.x + dx / d * min; z = c.z + dz / d * min; }
     }
-    const lim = HALF - R;
-    for (const side of SIDES) {
-      const [ox, oz] = OUT[side], door = this.room.doors[side];
-      const depth = x * ox + z * oz, lat = x * Math.abs(oz) + z * Math.abs(ox);
-      let max = lim;
-      if (door && Math.abs(lat) <= LANE) max = door.state === "built" ? CORRIDOR_END : UNBUILT_STOP;
-      if (depth > max) { x += (max - depth) * ox; z += (max - depth) * oz; }
+    let [nx, nz] = this.clamp(x, z, R);
+    for (const d of Object.values(this.room.doors)) {
+      const q = toDoor(d, x, z);
+      if (Math.abs(q.lat) > LANE || q.depth <= HALF - R || q.depth > HALF + 4) continue;
+      const depth = Math.min(q.depth, d.state === "built" ? CORRIDOR_END : UNBUILT_STOP);
+      [nx, nz] = doorPoint(d, depth);
+      nx += Math.abs(q.oz) * q.lat; nz += Math.abs(q.ox) * q.lat;
     }
-    return [x, z];
+    return [nx, nz];
   }
 
   checkDoors() {
-    for (const side of SIDES) {
-      const door = this.room.doors[side]; if (!door) continue;
-      const [ox, oz] = OUT[side], depth = this.pos.x * ox + this.pos.z * oz, lat = this.pos.x * Math.abs(oz) + this.pos.z * Math.abs(ox);
-      if (Math.abs(lat) > LANE + 0.2) continue;
-      if (door.state === "built" && depth > HALF + 0.3 && !this.busy) {
-        this.busy = true; this.mode = "leave"; this.leave = [ox, oz]; this.path = [];
-        this.fadeOut(); this.onExit(side, this.data.exits[side]);
-      } else if (door.state === "unbuilt" && depth >= UNBUILT_STOP - 0.12 && this.armed) {
-        this.armed = false; this.mode = "wait"; this.waitingDir = side; this.path = [];
-        this.onUnbuilt(side);
-      } else if (door.state === "unbuilt" && depth < HALF - 1.2 && !this.armed && this.mode === "free") this.armed = true;
+    for (const [k, d] of Object.entries(this.room.doors)) {
+      const q = toDoor(d, this.pos.x, this.pos.z);
+      if (Math.abs(q.lat) > LANE + 0.2 || q.depth > HALF + 4) continue;
+      if (d.state === "built" && q.depth > HALF + 0.3 && !this.busy) {
+        this.busy = true; this.mode = "leave"; this.leave = [q.ox, q.oz]; this.path = [];
+        this.fadeOut(); this.onExit(d.side, d.target);
+      } else if (d.state === "unbuilt" && q.depth >= UNBUILT_STOP - 0.12 && this.armed) {
+        this.armed = false; this.mode = "wait"; this.waitingDir = k; this.path = [];
+        this.onUnbuilt(d.side, d.id);
+      } else if (d.state === "unbuilt" && k === this.waitingDir && q.depth < HALF - 1.2 && !this.armed && this.mode === "free") this.armed = true;
     }
   }
 
@@ -998,7 +1032,8 @@ export class RoomView {
     const u = Math.min(1, (this.t - this.dollyStart) / 1.1), e = 1 - Math.pow(1 - u, 3);
     const px = this.preview ? Math.sin(this.t * 0.35) * 1.4 : this.pos.x * 0.06, pz = this.preview ? 0 : this.pos.z * 0.04;
     const k = Math.max(1, 1.5 / this.camera.aspect); // pull back on narrow screens so the whole room still fits
-    this.camera.position.set(px, (6.5 + (12.8 - 6.5) * e) * k, (15.6 + (13.6 - 15.6) * e) * k + pz);
-    this.camera.lookAt(px * 0.5, 1.1 + 0.6 * (1 - e), 0.3 * e);
+    const b = this.room.box, fx = clamp(this.pos.x, b.x0, b.x1), fz = clamp(this.pos.z, b.z0, b.z1);
+    this.camera.position.set(fx + px, (6.5 + (12.8 - 6.5) * e) * k, (15.6 + (13.6 - 15.6) * e) * k + pz + fz);
+    this.camera.lookAt(fx + px * 0.5, 1.1 + 0.6 * (1 - e), fz + 0.3 * e);
   }
 }
