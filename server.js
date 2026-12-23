@@ -254,6 +254,14 @@ function previewFor(room) {
 
 app.get("/api/models", (_req, res) => res.json({ models }));
 
+app.get("/api/spots", (_req, res) => {
+  const rooms = Object.values(db.rooms);
+  let spots = rooms.map(r => ({ x: r.x, y: r.y }));
+  if (rooms.length < 2) spots = spots.concat(rooms.flatMap(r => Object.keys(r.exits).filter(d => r.exits[d] === null)
+    .map(d => ({ x: r.x + DELTA[d][0], y: r.y + DELTA[d][1] }))));
+  res.json({ spots });
+});
+
 app.get("/api/start", (_req, res) => res.json({ id: db.start }));
 
 app.get("/api/rooms/:id", (req, res) => {
