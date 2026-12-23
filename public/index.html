@@ -418,8 +418,24 @@ function drawMap() {
         svg("text", { x: ax - ux * 19, y: ay - uy * 19 + 3, "text-anchor": "middle", "font-size": 9, "font-weight": 700, fill: "#ffd45a", stroke: "#14181a", "stroke-width": 2.5, "paint-order": "stroke" }, String(Math.abs(dx) + Math.abs(dy))));
     }
   }
+  // Corridors: fill in between their squares so they read as one long room
+  const walls = [], floors = [];
+  for (const r of Object.values(seen)) {
+    const run = r.style && r.style.run;
+    if (!run) continue;
+    for (const d of ["north", "east"]) {
+      const next = seen[r.exits[d]];
+      if (!next || !next.style || next.style.run !== run) continue;
+      const x = px(r.x), y = py(r.y), up = d === "north", st = cleanStyle(r.style);
+      const strip = (width, from, length, attrs) => svg("rect", up
+        ? { x: x - width / 2, y: y - from - length, width, height: length, ...attrs }
+        : { x: x + from, y: y - width / 2, width: length, height: width, ...attrs });
+      walls.push(strip(18, 0, CELL, { fill: `url(#mm-${st.wall})`, stroke: OUTLINE, "stroke-width": 1.5 }));
+      floors.push(strip(9, 4, CELL - 8, { fill: LIGHTS[st.light].floor, "pointer-events": "none" }));
+    }
+  }
   map.replaceChildren(defs, svg("rect", { x: -half, y: -half, width: half * 2, height: half * 2, fill: "url(#mm-rock)" }),
-    ...dug, ...stubs, ...unknown, ...rooms, ...marks);
+    ...dug, ...stubs, ...unknown, ...walls, ...rooms, ...floors, ...marks);
 }
 
 async function api(url, opts) {
