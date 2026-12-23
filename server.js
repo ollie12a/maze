@@ -434,6 +434,7 @@ app.delete("/api/admin/rooms/:id", requireAdmin, mutate(req => {
            changes: { upsert: touched, remove: doomed, meta: { removed: db.removed } } };
 }));
 
+require("./surface-server")(app);
 init()
   .then(() => app.listen(PORT, () => console.log(`Maze running on http://localhost:${PORT} (storage: ${store.kind})`)))
   .catch(err => { console.error("Couldn't start:", err); process.exit(1); });
