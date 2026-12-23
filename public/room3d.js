@@ -676,7 +676,7 @@ function buildRun(room, palettes, opts) {
   const doors = {}, at = {}, box = { x0: 0, x1: 0, z0: 0, z1: 0 };
   let out;
   for (const c of [main, ...cells.filter(c => c !== main)]) {
-    const x = (c.x - main.x) * HALF * 2, z = (main.y - c.y) * HALF * 2;
+    const x = ((c.x - main.x) || 0) * HALF * 2, z = ((main.y - c.y) || 0) * HALF * 2;   // the build preview has no map position
     const skip = SIDES.filter(d => ids.includes(c.exits[d]));
     const style = c === main ? c.style : { ...c.style, feature: "none", decor: [], picture: "" };
     const here = !opts.itemAt || opts.itemAt === c.id;
