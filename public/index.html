@@ -844,6 +844,7 @@ try {
       onItem: () => collectItem(),
       onStep: surface => { if (audio) audio.step(surface); },
       onSealed: () => { if (audio) audio.clunk(); },
+      onSurface: () => import("/surface.js").then(m => m.openSurface(view, audio)),
       onExit: (dir, id) => go(id, { enterFrom: OPPOSITE[dir] }),
       onUnbuilt: (dir, id) => {
         const c = (current.cells || []).find(c => c.id === id);
