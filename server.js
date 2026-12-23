@@ -254,13 +254,22 @@ function previewFor(room) {
 
 app.get("/api/models", (_req, res) => res.json({ models }));
 
-app.get("/api/spots", (_req, res) => {
-  const rooms = Object.values(db.rooms);
-  let spots = rooms.map(r => ({ x: r.x, y: r.y }));
-  if (rooms.length < 2) spots = spots.concat(rooms.flatMap(r => Object.keys(r.exits).filter(d => r.exits[d] === null)
-    .map(d => ({ x: r.x + DELTA[d][0], y: r.y + DELTA[d][1] }))));
-  res.json({ spots });
-});
+// Places a quest item can go: built rooms, plus empty squares that building from an open path could reach.
+function questSpots() {
+  const rooms = Object.values(db.rooms), MARGIN = 11;   // a little more than the quest distance
+  const xs = rooms.map(r => r.x), ys = rooms.map(r => r.y);
+  const minX = Math.min(...xs) - MARGIN, maxX = Math.max(...xs) + MARGIN;
+  const minY = Math.min(...ys) - MARGIN, maxY = Math.max(...ys) + MARGIN;
+  const seen = new Set(), todo = [];
+  const visit = (x, y) => {
+    if (x < minX || x > maxX || y < minY || y > maxY || byPos.has(key(x, y)) || seen.has(key(x, y))) return;
+    seen.add(key(x, y)); todo.push({ x, y });
+  };
+  for (const r of rooms) for (const [d, target] of Object.entries(r.exits)) if (target === null) visit(r.x + DELTA[d][0], r.y + DELTA[d][1]);
+  for (let i = 0; i < todo.length; i++) for (const d of DIRS) visit(todo[i].x + DELTA[d][0], todo[i].y + DELTA[d][1]);
+  return [...rooms.map(r => ({ x: r.x, y: r.y })), ...todo];
+}
+app.get("/api/spots", (_req, res) => res.json({ spots: questSpots() }));
 
 app.get("/api/start", (_req, res) => res.json({ id: db.start }));
 
