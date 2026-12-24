@@ -133,7 +133,7 @@ function editCard(r, box) {
   const desc = document.createElement("textarea"); desc.value = r.description; desc.maxLength = limits.description;
   const grid = document.createElement("div"); grid.className = "styles";
   const selects = {};
-  for (const [k, title] of [["wall", "Walls"], ["wallpaper", "Wallpaper"], ["floor", "Floor"], ["light", "Lighting"], ["feature", "Middle of room"], ["music", "Music"]]) {
+  for (const [k, title] of [["wall", "Walls"], ["wallpaper", "Wallpaper"], ["floor", "Floor"], ["light", "Lighting"], ["feature", "Middle of room"], ["music", "Music"], ["puzzle", "Puzzle"]]) {
     const sel = document.createElement("select");
     for (const v of options[k] || []) {
       const o = document.createElement("option"); o.value = v; o.textContent = v[0].toUpperCase() + v.slice(1);

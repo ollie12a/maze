@@ -234,7 +234,10 @@ const COLOR_NAMES = ["Paper", "Black", "White", "Red", "Orange", "Yellow", "Ligh
 // Optional 3D models the site owner added (see public/models/README.md). Keep going without them if the list can't load.
 const MODELS = await fetch("/api/models").then(r => r.json()).then(d => d.models || []).catch(() => []);
 for (const m of MODELS) (m.slot === "center" ? FEATURES : DECOR)[m.key] = m.label;
-const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "", wallpaper: "none", paper: "#d9c9a8", tileA: "", tileB: "", music: "none" };
+const PUZZLES = { none: "No puzzle", key: "Hidden key", block: "Push a block", keypad: "Keypad" };
+const furnitureCount = st => st.decor.filter(d => d !== "rug" && d !== "banners").length;
+const needsFurniture = p => p === "key" || p === "keypad";
+const DEFAULT_STYLE = { puzzle: "none", wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "", wallpaper: "none", paper: "#d9c9a8", tileA: "", tileB: "", music: "none" };
 const STEP = { north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0] };
 
 function svg(tag, attrs, ...kids) {
@@ -252,6 +255,7 @@ function cleanStyle(st) {
   out.decor = [...new Set((st && Array.isArray(st.decor) ? st.decor : []).filter(d => DECOR[d]))].slice(0, MAX_DECOR);
   out.picture = st && typeof st.picture === "string" && /^[0-9a-f]{100}$/.test(st.picture) ? st.picture : "";
   out.wallpaper = st && WALLPAPERS[st.wallpaper] ? st.wallpaper : DEFAULT_STYLE.wallpaper;
+  out.puzzle = st && PUZZLES[st.puzzle] ? st.puzzle : "none";
   out.music = st && MUSIC[st.music] ? st.music : DEFAULT_STYLE.music;
   const hex = (v, fallback) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : fallback;
   out.paper = hex(st && st.paper, DEFAULT_STYLE.paper); out.tileA = hex(st && st.tileA, ""); out.tileB = hex(st && st.tileB, "");
@@ -479,11 +483,12 @@ async function go(id, opts = {}) {
 }
 
 function render(total, opts = {}) {
+  if (opts.enterFrom && current.exits[opts.enterFrom]) { puzzles.passed[doorPair(current.id, current.exits[opts.enterFrom])] = 1; savePuzzles(); }
   renderScene($("scene"), current.style, "s"); // the flat picture: used if 3D isn't available
   if (view) {
     $("stage").setAttribute("aria-label", $("scene").getAttribute("aria-label"));
     view.setActive(true);
-    view.setRoom(current, { enterFrom: opts.enterFrom, item: itemHere(), itemAt: itemCell()?.id });
+    view.setRoom(current, { ...puzzleOpts(), enterFrom: opts.enterFrom, item: itemHere(), itemAt: itemCell()?.id });
     // The build form can leave the page scrolled down; bring the room back into view.
     $("stage").scrollIntoView({ behavior: "auto", block: "nearest" });
   }
@@ -493,6 +498,7 @@ function render(total, opts = {}) {
   if (previewView) previewView.setActive(false);
   $("meta").textContent = "Position (" + current.x + ", " + current.y + "), " + total + (total === 1 ? " room" : " rooms") + " built so far. Share this page's address to send someone to this exact room.";
   updateQuestUI();
+  showPuzzle();
   if (audio) audio.setMusic(current.style.music || "none");   // each room plays its own music
   if (!view && itemHere()) collectItem();   // without the 3D view there is no walking, so arriving is enough
   $("compass").replaceChildren(...DIRS.map(d => {
@@ -511,7 +517,8 @@ function render(total, opts = {}) {
 
 // A door button: the character walks to the door, and the 3D view calls onExit/onUnbuilt on arrival.
 function takeDoor(d, target) {
-  if (view && !REDUCED_MOTION) view.walkToDoor(d);
+  if (view && target && view.isLocked(d)) view.toast("That door is locked. Solve the room's puzzle first.");
+  else if (view && !REDUCED_MOTION) view.walkToDoor(d);
   else if (target === null) openBuilder(d);
   else go(target, { enterFrom: OPPOSITE[d] });
 }
@@ -601,12 +608,12 @@ function readStyle() {
   const floor = pick("floor"), wallpaper = pick("wallpaper");
   return cleanStyle({ wall: pick("wall"), floor, light: pick("light"), feature: pick("feature"), decor, picture: readPicture(),
     wallpaper, paper: pickers.paper.get(), tileA: floor === "tiles" ? pickers.tileA.get() : "", tileB: floor === "tiles" ? pickers.tileB.get() : "",
-    music: pick("music") });
+    music: pick("music"), puzzle: pick("puzzle") });
 }
 // The preview is a real 3D copy of the room when 3D works, otherwise the flat picture
 function updatePreview() {
   const style = readStyle();
-  if (previewView) previewView.setRoom({ exits: { south: "preview" }, exitNames: {}, style }, {});
+  if (previewView) previewView.setRoom({ exits: { south: "preview" }, exitNames: {}, style }, { puzzle: style.puzzle });
   else renderScene($("previewScene"), style, "p");
 }
 let previewTimer = null;
@@ -699,6 +706,7 @@ function initDesign() {
     group("wall", "Walls", WALLS, true), group("wallpaper", "Wallpaper", WALLPAPERS), pickers.paper.el,
     group("floor", "Floor", FLOORS), pickers.tileA.el, pickers.tileB.el, group("light", "Lighting", LIGHTS),
     group("feature", "In the middle of the room", FEATURES), decorGroup(),
+    group("puzzle", "Puzzle to unlock the doors (Hidden key and Keypad need 3 pieces of furniture; rugs and banners don't count)", PUZZLES),
     group("music", "Music for this room (click one to hear it)", MUSIC, false, key => { if (audio) { audio.unlock(); audio.setMusic(key); } }));
   showPickers();
   if (previewView) previewView.setActive(true);
@@ -716,6 +724,8 @@ $("build").onsubmit = async e => {
   if (saving) return;
   const openExits = readExits();
   if (!deadEndOk && !openExits.length) { $("err").textContent = "Leave at least one path open so the maze can keep growing."; return; }
+  const look = readStyle();
+  if (needsFurniture(look.puzzle) && furnitureCount(look) < MAX_DECOR) { $("err").textContent = "Choose 3 pieces of furniture under Decorations for this puzzle (rugs and banners don't count)."; return; }
   const fromDir = buildDir, btn = $("build").querySelector('[type="submit"]');
   const busy = on => {
     saving = on; btn.disabled = $("cancel").disabled = on;
@@ -740,7 +750,8 @@ $("random").onclick = () => {
   for (const n of ["wall", "wallpaper", "floor", "light", "feature", "music"]) any([...document.querySelectorAll(`input[name="${n}"]`)]).checked = true;
   const boxes = [...document.querySelectorAll('input[name="decor"]')];
   boxes.forEach(c => { c.checked = false; });
-  for (let i = 0; i < 3; i++) any(boxes).checked = true;
+  const pool = needsFurniture(readStyle().puzzle) ? boxes.filter(c => c.value !== "rug" && c.value !== "banners") : [...boxes];
+  for (let i = 0; i < 3 && pool.length; i++) pool.splice(Math.floor(Math.random() * pool.length), 1)[0].checked = true;
   for (const p of Object.values(pickers)) p.set(any(PRESET_COLORS));
   const ink = 1 + Math.floor(Math.random() * 15);   // a mirrored pattern looks more like a picture
   for (let y = 0; y < 10; y++) for (let x = 0; x < 5; x++) pixels[y * 10 + x] = pixels[y * 10 + 9 - x] = Math.random() < 0.4 ? ink : 0;
@@ -775,7 +786,7 @@ try {
 // ---- the quest: find the axe, then the bow, then the key -----------------------------------
 // Each visitor has their own quest, kept in this browser. Every item is hidden exactly QUEST_DISTANCE squares
 // (rooms) away: the first from the entrance, the next ones from wherever you picked up the last.
-const ITEMS = [{ key: "axe", icon: "\u{1FA93}", label: "Axe" }, { key: "bow", icon: "\u{1F3F9}", label: "Bow" }, { key: "key", icon: "\u{1F5DD}\uFE0F", label: "Key" }];
+const ITEMS = [{ key: "axe", icon: "\u{1FA93}", label: "Axe" }, { key: "bow", icon: "\u{1F3F9}", label: "Bow" }, { key: "key", icon: "\u{1F5DD}\uFE0F", label: "Staircase Key" }];
 const QUEST_DISTANCE = 10;
 const DIRECTION_NAMES = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
 function saveQuest() { try { localStorage.setItem("maze-quest", JSON.stringify(quest)); } catch {} }
@@ -833,6 +844,66 @@ async function collectItem() {
   if (view) { view.toast(msg, 6000); view.setUnlocked(questDone()); }
   updateQuestUI(); drawMap();
 }
+// ---- room puzzles: solved rooms and used doorways are remembered in this browser ----
+let puzzles = { solved: {}, passed: {} }, foundCode = false, typed = "";
+function savePuzzles() { try { localStorage.setItem("maze-puzzles", JSON.stringify({ epoch, ...puzzles })); } catch {} }
+try { const s = JSON.parse(localStorage.getItem("maze-puzzles")); if (s && s.solved && s.passed) puzzles = s; } catch {}
+const doorPair = (a, b) => [a, b].sort().join("-");
+const puzzleId = () => current.style.run || current.id;
+function activePuzzle() {
+  const st = cleanStyle(current.style);
+  if (!view || puzzles.solved[puzzleId()] || (needsFurniture(st.puzzle) && !furnitureCount(st))) return "";
+  return st.puzzle === "none" ? "" : st.puzzle;
+}
+function puzzleOpts() {
+  const puzzle = activePuzzle(), locked = [];
+  if (puzzle) for (const c of current.cells || [current])
+    for (const [d, t] of Object.entries(c.exits)) if (t && !puzzles.passed[doorPair(c.id, t)]) locked.push(c.id + ":" + d);
+  return { puzzle, locked };
+}
+function hash() { let h = 7; for (const ch of puzzleId()) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; }
+const code = () => String(1000 + hash() % 9000);
+function solve(msg) {
+  puzzles.solved[puzzleId()] = 1; savePuzzles();
+  view.unlockDoors(); view.toast(msg, 5000); if (audio) audio.chime();
+  $("puzzle").hidden = true;
+}
+function searchFurniture(i) {
+  const p = activePuzzle(); if (!p || !needsFurniture(p)) return;
+  if (i !== hash() % furnitureCount(cleanStyle(current.style))) { view.toast("Nothing hidden here."); return; }
+  if (p === "key") return solve("You found a small brass key! The doors unlock.");
+  foundCode = true; view.toast("You found a note: the code is " + code() + ".", 6000); showPuzzle(true);
+}
+function makeButton(text, onclick) {
+  const b = document.createElement("button"); b.type = "button"; b.className = "btn small"; b.textContent = text; b.onclick = onclick; return b;
+}
+function showPuzzle(keep) {
+  if (!keep) { foundCode = false; typed = ""; }
+  let box = $("puzzle");
+  if (!box) {
+    box = document.createElement("div"); box.id = "puzzle";
+    box.style.cssText = "position:absolute;left:.5rem;top:.5rem;max-width:14rem;padding:.5rem .7rem;background:var(--paper);border:2px solid var(--amber);border-radius:4px;font-size:.85rem;line-height:1.4";
+    $("stage").prepend(box); $("stage").setAttribute("role", "group");
+  }
+  const p = activePuzzle(); box.hidden = !p; if (!p) return;
+  const text = document.createElement("div");
+  text.textContent = p === "key" ? "Locked! A key is hidden in the furniture. Click a piece to search it (or stand beside it and press E)."
+    : p === "block" ? "Locked! Push the block onto the red button."
+    : foundCode ? "The note says " + code() + "." : "Locked! Search the furniture for the code (click it, or press E beside it).";
+  box.replaceChildren(text);
+  if (p === "block") box.append(makeButton("Reset block", e => { e.target.blur(); view.resetBlock(); }));
+  if (p !== "keypad") return;
+  const pad = document.createElement("details"), sum = document.createElement("summary"), screen = document.createElement("output"), keys = document.createElement("div");
+  sum.textContent = "Keypad"; pad.open = foundCode; keys.style.cssText = "display:grid;grid-template-columns:repeat(3,2.6rem);gap:.2rem";
+  const draw = () => { screen.textContent = typed.padEnd(4, "-"); };
+  for (const k of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0"]) keys.append(makeButton(k, () => {
+    typed = k === "C" ? "" : (typed + k).slice(0, 4); draw();
+    if (typed === code()) solve("Beep! Code accepted. The doors unlock.");
+    else if (typed.length === 4) { typed = ""; screen.textContent = "Wrong"; if (audio) audio.clunk(); }
+  }));
+  draw(); pad.append(sum, screen, keys); box.append(pad);
+}
+
 // ---- 3D view (falls back to the flat picture and buttons if anything goes wrong) ------------
 const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let view = null, previewView = null;
@@ -842,6 +913,8 @@ try {
     view = new RoomView($("stage"), {
       walls: WALLS, lights: LIGHTS, models: MODELS, pictureColors: PICTURE_COLORS,
       onItem: () => collectItem(),
+      onSearch: i => searchFurniture(i),
+      onPressed: () => solve("Click! The button goes down and the doors unlock."),
       onStep: surface => { if (audio) audio.step(surface); },
       onSealed: () => { if (audio) audio.clunk(); },
       onSurface: () => import("/surface.js").then(m => m.openSurface(view, audio)),
