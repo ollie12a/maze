@@ -16,8 +16,10 @@ const rand = i => { const v = Math.sin(i * 127.1) * 43758.5453; return v - Math.
 
 // ---- things that move: grass, leaves and water --------------------------------
 const time = { value: 0 };
+const bands = new THREE.DataTexture(new Uint8Array([110, 180, 255]), 3, 1, THREE.RedFormat);
+bands.needsUpdate = true;
 function swaying(color, amount) {
-  const m = new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide });
+  const m = new THREE.MeshToonMaterial({ color, gradientMap: bands });
   m.onBeforeCompile = sh => {
     sh.uniforms.time = time;
     sh.vertexShader = "uniform float time;\n" + sh.vertexShader.replace("#include <begin_vertex>",
@@ -29,39 +31,98 @@ function swaying(color, amount) {
   m.customProgramCacheKey = () => "sway" + amount;
   return m;
 }
-const water = new THREE.ShaderMaterial({
-  uniforms: { time },
-  vertexShader: `uniform float time; varying vec3 p; varying vec2 v;
-    void main() { v = uv; vec4 w = modelMatrix * vec4(position, 1.0);
-      w.y += 0.09 * sin(w.x * 1.7 + time * 1.8) + 0.07 * sin(w.z * 2.3 - time * 2.4);
-      p = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-  fragmentShader: `uniform float time; varying vec3 p; varying vec2 v;
-    void main() {
-      float a = sin(p.x * 2.1 + time * 1.6 + sin(p.z * 1.3 + time)), b = sin(p.z * 3.2 - time * 2.1 + sin(p.x * 1.9));
-      vec3 c = mix(vec3(0.0, 0.32, 0.62), vec3(0.08, 0.72, 0.82), 0.5 + 0.25 * (a + b));
-      c += vec3(1.0) * pow(max(0.0, a * b), 8.0) * 0.8;
-      float edge = min(v.y, 1.0 - v.y) + 0.035 * sin(p.x * 4.0 + p.z * 4.0 + time * 3.0);
-      c = mix(vec3(0.95, 0.99, 1.0), c, smoothstep(0.04, 0.16, edge));
-      gl_FragColor = vec4(c, 1.0); }`,
-});
-const sea = new THREE.PlaneGeometry(CELL, 3.4, 48, 16).rotateX(-Math.PI / 2);
+// rolling ground: the same sum in JavaScript and in the shaders
+const hill = (x, z) => 0.45 * Math.sin(x * 0.13) * Math.cos(z * 0.11) + 0.3 * Math.sin(x * 0.07 + z * 0.19);
+const GLSL = `uniform float time; uniform vec3 hero;
+  float hill(vec2 p) { return 0.45 * sin(p.x * 0.13) * cos(p.y * 0.11) + 0.3 * sin(p.x * 0.07 + p.y * 0.19); }
+  float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    #define H(q) fract(sin(dot(q, vec2(12.9898, 78.233))) * 43758.5453)
+    return mix(mix(H(i), H(i + vec2(1, 0)), f.x), mix(H(i + vec2(0, 1)), H(i + vec2(1, 1)), f.x), f.y); }
+  vec3 haze(vec3 c, vec3 p) { return mix(c, vec3(0.81, 0.92, 0.97), smoothstep(30.0, 90.0, distance(p, cameraPosition))); }
+  vec3 meadow(vec2 p) { return mix(vec3(0.33, 0.60, 0.20), vec3(0.62, 0.76, 0.27), smoothstep(0.3, 0.75, noise(p * 0.09))); }`;
+const heroAt = { value: new THREE.Vector3() };
+const shader = (vertex, fragment, extra) => new THREE.ShaderMaterial({ uniforms: { time, hero: heroAt },
+  vertexShader: GLSL + "varying vec3 p; varying vec2 v; varying float k;" + vertex,
+  fragmentShader: GLSL + "varying vec3 p; varying vec2 v; varying float k;" + fragment, ...extra });
 
-// a patch of grass blades covering one square, made once and reused
-const blades = [];
-for (let i = 0; i < 900; i++) {
-  const x = rand(i) * CELL - HALF, z = rand(i + 2000) * CELL - HALF, h = 0.2 + rand(i + 4000) * 0.35;
-  blades.push(x - 0.05, 0, z, x + 0.05, 0, z, x + (rand(i + 6000) - 0.5) * 0.15, h, z);
+const groundMat = shader(`void main() { vec4 w = modelMatrix * vec4(position, 1.0); w.y = hill(w.xz); p = w.xyz;
+    gl_Position = projectionMatrix * viewMatrix * w; }`,
+  `void main() { gl_FragColor = vec4(haze(meadow(p.xz) * (0.9 + 0.12 * noise(p.xz * 1.5)), p), 1.0); }`);
+const ground = new THREE.PlaneGeometry(220, 220, 220, 220).rotateX(-Math.PI / 2);
+
+const grassMat = shader(`void main() { vec4 w = modelMatrix * vec4(position, 1.0);
+    float tip = uv.y;
+    float wave = noise(w.xz * 0.16 - vec2(time * 0.9, time * 0.45));
+    float bend = (wave - 0.35) * 0.9 + 0.08 * sin(time * 3.0 + w.x * 2.0 + w.z);
+    vec2 away = w.xz - hero.xz; float near = 1.0 - smoothstep(0.2, 1.3, length(away));
+    w.xz += tip * (vec2(bend, bend * 0.5) + normalize(away + 0.001) * near * 0.7);
+    w.y += hill(w.xz) - tip * near * 0.35;
+    p = w.xyz; v = uv; k = wave; gl_Position = projectionMatrix * viewMatrix * w; }`,
+  `void main() { vec3 base = meadow(p.xz);
+    vec3 c = mix(base * 0.82, base * 1.25 + vec3(0.12, 0.1, 0.0), v.y) + v.y * smoothstep(0.5, 0.8, k) * 0.16;
+    gl_FragColor = vec4(haze(c, p), 1.0); }`, { side: THREE.DoubleSide });
+
+const small = matchMedia("(max-width: 40rem), (pointer: coarse)").matches;
+const patches = {};
+function patch(wet) { // grass for one square, leaving a gap beside any water
+  const id = Object.keys(DIRS).filter(wet).join("");
+  if (patches[id]) return patches[id];
+  const at = [], uv = [];
+  for (let i = 0; i < (small ? 1100 : 3000); i++) {
+    const x = rand(i) * CELL - HALF, z = rand(i + 4000) * CELL - HALF, h = 0.3 + rand(i + 8000) * 0.4, a = rand(i + 12000) * 3.14;
+    if ((id.includes("n") && z < -2.6) || (id.includes("s") && z > 2.6) || (id.includes("e") && x > 2.6) || (id.includes("w") && x < -2.6)) continue;
+    const dx = Math.cos(a) * 0.07, dz = Math.sin(a) * 0.07;
+    at.push(x - dx, 0, z - dz, x + dx, 0, z + dz, x, h, z); uv.push(0, 0, 1, 0, 0.5, 1);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(at, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  return (patches[id] = g);
 }
-const patch = new THREE.BufferGeometry();
-patch.setAttribute("position", new THREE.Float32BufferAttribute(blades, 3));
-patch.setAttribute("normal", new THREE.Float32BufferAttribute(blades.map((_, i) => i % 3 === 1 ? 1 : 0), 3));
 
-const mat = color => new THREE.MeshLambertMaterial({ color });
+const water = shader(`void main() { v = uv; vec4 w = modelMatrix * vec4(position, 1.0);
+    w.y += hill(w.xz) + 0.04 * sin(w.x * 1.7 + time * 1.8) + 0.03 * sin(w.z * 2.3 - time * 2.4);
+    p = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
+  `void main() {
+    float e = min(v.y, 1.0 - v.y) * 2.0 + 0.18 * (noise(p.xz * 1.3) - 0.5);
+    if (e < 0.02) discard;
+    float ripple = noise(p.xz * 1.8 + time * 0.7) - noise(p.xz * 2.6 - time * 0.9);
+    vec3 c = mix(vec3(0.36, 0.85, 0.79), vec3(0.04, 0.36, 0.60), smoothstep(0.25, 0.85, e));
+    c += ripple * 0.14 + step(0.33, ripple) * 0.45;
+    float foam = step(0.72, sin(e * 26.0 - time * 2.5)) * (1.0 - smoothstep(0.25, 0.5, e));
+    c = mix(c, vec3(0.95, 0.99, 1.0), max(foam, 1.0 - smoothstep(0.2, 0.27, e)));
+    c = mix(vec3(0.87, 0.79, 0.55), c, smoothstep(0.14, 0.18, e));
+    gl_FragColor = vec4(haze(c, p), 1.0); }`);
+const sea = new THREE.PlaneGeometry(CELL, 4.6, 40, 12).rotateX(-Math.PI / 2);
+
+// sky with drifting clouds, and far blue mountains
+const sky = shader(`void main() { p = position; gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0); }`,
+  `void main() { vec3 d = normalize(p);
+    vec3 c = mix(vec3(0.81, 0.92, 0.97), vec3(0.22, 0.55, 0.91), smoothstep(0.0, 0.5, d.y));
+    vec2 q = d.xz / (d.y + 0.18) * 1.6 + time * 0.012;
+    float n = noise(q) * 0.6 + noise(q * 2.7) * 0.28 + noise(q * 6.0) * 0.12;
+    c = mix(c, vec3(1.0, 0.99, 0.95), smoothstep(0.52, 0.72, n) * smoothstep(0.02, 0.15, d.y));
+    gl_FragColor = vec4(c, 1.0); }`, { side: THREE.BackSide, depthWrite: false });
+function backdrop() {
+  const g = new THREE.Group(), dome = new THREE.Mesh(new THREE.SphereGeometry(180, 32, 16), sky);
+  g.add(dome);
+  const peak = new THREE.ConeGeometry(1, 1, 7);
+  [[150, 0x9fc4e4, 34], [125, 0x7ba9cf, 20]].forEach(([r, color, tall], n) => {
+    const m = new THREE.MeshBasicMaterial({ color, fog: false });
+    for (let i = 0; i < 22; i++) {
+      const a = (i + n * 0.5) / 22 * Math.PI * 2, h = tall * (0.45 + rand(i + n * 40));
+      put(g, peak, m, Math.sin(a) * r, h / 2 - 3, Math.cos(a) * r, 26, h, 26);
+    }
+  });
+  return g;
+}
+
+const mat = color => new THREE.MeshToonMaterial({ color, gradientMap: bands });
 const box = new THREE.BoxGeometry(1, 1, 1), trunk = new THREE.CylinderGeometry(0.2, 0.28, 1, 7),
       leaves = new THREE.IcosahedronGeometry(1, 1), rock = new THREE.DodecahedronGeometry(1),
       roof = new THREE.ConeGeometry(1, 1, 4).rotateY(Math.PI / 4);
 const M = {
-  grass: mat(0x55c936), blade: swaying(0x6fe03c, 0.22), leaf: swaying(0x2f9e3a, 0.08), leaf2: swaying(0x56bd3d, 0.08),
+  grass: mat(0x55c936), leaf: swaying(0x2f9e3a, 0.08), leaf2: swaying(0x56bd3d, 0.08),
   bark: mat(0x8a5a32), cliff: mat(0xb0a290), cliff2: mat(0xc7b8a2), wall: mat(0xfff0cf), roof: mat(0xd9573c),
   door: mat(0x5a3a22), glass: mat(0x8fd8ff), iron: mat(0x4a4d52), gold: mat(0xf0c040), petal: mat(0xfff45c),
 };
@@ -72,11 +133,11 @@ function put(parent, geo, m, x, y, z, sx, sy, sz) {
 }
 function barrier(kind, seed) {
   const g = new THREE.Group();
-  if (kind === "sea") put(g, sea, water, 0, 0.14, 0, 1, 1, 1);
+  if (kind === "sea") put(g, sea, water, 0, 0.1, 0, 1, 1, 1);
   if (kind === "trees") for (let i = 0; i < 5; i++) {
     const x = -4 + i * 2, z = rand(seed + i) - 0.5, s = 0.8 + rand(seed + i + 9) * 0.6;
     put(g, trunk, M.bark, x, s, z, s, s * 2, s);
-    for (const [dx, dy, r] of [[0, 2.5, 1], [-0.55, 2, 0.7], [0.6, 2.1, 0.75]])
+    for (const [dx, dy, r] of [[0, 2.6, 0.95], [-0.6, 2, 0.75], [0.65, 2.15, 0.75], [0.15, 3.25, 0.6], [-0.3, 2.55, 0.7]])
       put(g, leaves, i % 2 ? M.leaf : M.leaf2, x + dx * s, dy * s, z, r * s, r * s, r * s);
   }
   if (kind === "cliff") for (let i = 0; i < 6; i++) {
@@ -97,18 +158,25 @@ function barrier(kind, seed) {
   return g;
 }
 function buildLand(cx, cy) {
-  const land = new THREE.Group();
+  const land = new THREE.Group(), v = new THREE.Vector3();
+  put(land, ground, groundMat, cx * CELL, 0, -cy * CELL, 1, 1, 1).frustumCulled = false;
   for (let x = cx - VIEW; x <= cx + VIEW; x++) for (let y = cy - VIEW; y <= cy + VIEW; y++) {
     const wx = x * CELL, wz = -y * CELL, seed = x * 91 + y * 17;
-    put(land, box, M.grass, wx, -0.5, wz, CELL, 1, CELL);
-    put(land, patch, M.blade, wx, 0, wz, 1, 1, 1).rotation.y = (Math.abs(seed) % 4) * Math.PI / 2;
-    for (let i = 0; i < 9; i++) put(land, leaves, i % 3 ? M.petal : M.wall, wx + rand(seed + i) * 8 - 4, 0.32, wz + rand(seed + i + 50) * 8 - 4, 0.09, 0.07, 0.09);
+    put(land, patch(d => sideAt(x, y, d) === "sea"), grassMat, wx, 0, wz, 1, 1, 1);
+    for (let i = 0; i < 9; i++) {
+      const fx = wx + rand(seed + i) * 5 - 2.5, fz = wz + rand(seed + i + 50) * 5 - 2.5;
+      put(land, leaves, i % 3 ? M.petal : M.wall, fx, hill(fx, fz) + 0.5, fz, 0.08, 0.06, 0.08);
+    }
     for (const d of ["n", "e"]) {
       const kind = sideAt(x, y, d);
       if (kind === "open") continue;
       const b = barrier(kind, seed + (d === "n" ? 3 : 7));
-      b.position.set(wx + (d === "e" ? HALF : 0), 0, wz - (d === "n" ? HALF : 0));
+      b.position.set(wx + (d === "e" ? HALF : 0), d === "e" ? 0.012 : 0, wz - (d === "n" ? HALF : 0));
       if (d === "e") b.rotation.y = Math.PI / 2;
+      if (kind !== "sea") for (const o of b.children) {
+        v.copy(o.position).applyEuler(b.rotation).add(b.position);
+        o.position.y += hill(v.x, v.z) - 0.1;
+      }
       land.add(b);
     }
   }
@@ -191,16 +259,18 @@ export function openSurface(view, audio) {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x79cfff);
-  scene.fog = new THREE.Fog(0xbfe9ff, 38, 60);
-  scene.add(new THREE.HemisphereLight(0xeaf7ff, 0x9fd060, 2.1));
-  const sun = new THREE.DirectionalLight(0xfff1b8, 2.4); sun.position.set(8, 14, 6); scene.add(sun);
-  const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+  scene.fog = new THREE.Fog(0xcfebf7, 30, 90);
+  scene.add(new THREE.HemisphereLight(0xdff1ff, 0x8fae55, 1.7));
+  const sun = new THREE.DirectionalLight(0xffe9b0, 2.2); sun.position.set(8, 14, 6); scene.add(sun);
+  const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 400);
+  const far = backdrop(); scene.add(far);
+  let lift = 0;
   const hero = view.hero.root.clone(); hero.visible = true; scene.add(hero);
   const [legL, legR, armL, armR] = hero.children[0].children.slice(-4);
   // the hatch you came out of
   const sx = startX * CELL, sz = -startY * CELL;
-  put(scene, trunk, M.iron, sx, 0.05, sz, 4.5, 0.1, 4.5);
-  put(scene, box, M.gold, sx, 0.15, sz, 0.5, 0.1, 0.5);
+  put(scene, trunk, M.iron, sx, hill(sx, sz) + 0.12, sz, 4.5, 0.1, 4.5);
+  put(scene, box, M.gold, sx, hill(sx, sz) + 0.22, sz, 0.5, 0.1, 0.5);
 
   const ui = document.createElement("div");
   ui.style.cssText = "position:absolute;left:8px;right:8px;top:8px;display:flex;justify-content:space-between;gap:8px;align-items:start;font:600 .9rem system-ui,sans-serif";
@@ -248,7 +318,7 @@ export function openSurface(view, audio) {
 
   const pos = { x: sx, z: sz + 2 }, held = new Set(), canvas = view.renderer.domElement;
   const KEYS = { arrowup: "n", w: "n", arrowdown: "s", s: "s", arrowleft: "w", a: "w", arrowright: "e", d: "e" };
-  const ray = new THREE.Raycaster(), ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   let target = null, pointing = false, world = null, cellKey = "", last = performance.now(), t = 0, stride = 0, armed = false, finished = false;
 
   const onKey = e => {
@@ -263,7 +333,8 @@ export function openSurface(view, audio) {
   const aim = e => {
     const r = canvas.getBoundingClientRect(), p = new THREE.Vector3();
     ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera);
-    if (ray.ray.intersectPlane(ground, p)) target = { x: p.x, z: p.z };
+    floor.constant = -hill(pos.x, pos.z);
+    if (ray.ray.intersectPlane(floor, p)) target = { x: p.x, z: p.z };
   };
   const onDown = e => { pointing = true; ac && ac.resume(); aim(e); };
   const onMove = e => { if (pointing) aim(e); };
@@ -330,12 +401,17 @@ export function openSurface(view, audio) {
     }
     const swing = walked > 0.001 ? Math.sin(stride * 2.6) * 0.75 : 0;
     legL.rotation.x = swing; legR.rotation.x = -swing; armL.rotation.x = -swing * 0.85; armR.rotation.x = swing * 0.85;
-    hero.position.set(pos.x, walked > 0.001 ? Math.abs(Math.sin(stride * 2.2)) * 0.08 : 0, pos.z);
+    const y = hill(pos.x, pos.z);
+    hero.position.set(pos.x, y + (walked > 0.001 ? Math.abs(Math.sin(stride * 2.2)) * 0.08 : 0), pos.z);
+    heroAt.value.copy(hero.position);
     // walk back onto the hatch to go down
     const fromHatch = Math.hypot(pos.x - sx, pos.z - sz);
     if (fromHatch > 2) armed = true;
     camera.aspect = (view.container.clientWidth || 4) / (view.container.clientHeight || 3); camera.updateProjectionMatrix();
-    camera.position.set(pos.x, 15, pos.z + 13); camera.lookAt(pos.x, 0, pos.z - 1);
+    // low enough to see the horizon; rises when something stands between you and the camera
+    lift += ((sideAt(cx, cy, "s") === "open" ? 0 : 1) - lift) * Math.min(1, dt * 2);
+    camera.position.set(pos.x, y + 5 + lift * 4.5, pos.z + 11.5); camera.lookAt(pos.x, y + 1.6, pos.z - 3);
+    far.position.set(pos.x, 0, pos.z);
     view.renderer.render(scene, camera);
     if (armed && fromHatch < 0.7) leave();
   });
