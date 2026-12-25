@@ -29,16 +29,12 @@ const BASE_OPTIONS = {
   feature: ["none", "fountain", "statue", "pillars", "campfire", "table", "staircase"],
   decor: ["barrels", "crates", "chest", "bookshelf", "rug", "banners"],   // pick up to MAX_DECOR
   wallpaper: ["none", "plain", "stripes", "diamonds", "dots"],
-  puzzle: ["none", "key", "block", "keypad"],
   music: ["none", "harp", "tavern", "dungeon", "chimes", "march", "lullaby"],
 };
 const MAX_DECOR = 3;
-// Hidden key and keypad puzzles need MAX_DECOR pieces of furniture to search (rugs and banners don't count).
-const needsFurniture = s => (s.puzzle === "key" || s.puzzle === "keypad") && s.decor.filter(d => d !== "rug" && d !== "banners").length < MAX_DECOR;
-const FURNITURE_MSG = "That puzzle needs 3 pieces of furniture (rugs and banners don't count).";
 // paper = wallpaper colour; tileA / tileB = chequered floor colours ("" = use the wall's own colours)
 const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "",
-                        wallpaper: "none", paper: "#d9c9a8", tileA: "", tileB: "", music: "none", puzzle: "none" };
+                        wallpaper: "none", paper: "#d9c9a8", tileA: "", tileB: "", music: "none" };
 
 // Optional 3D models: files in public/models listed in public/models/catalog.json.
 // An entry only counts if its .glb file is really there, so a half-finished catalog can't break anything.
@@ -66,7 +62,7 @@ function styleOptions() {
 // Anything that isn't on the lists (or is missing, e.g. rooms built before an option existed) falls back to the default.
 function cleanStyle(s) {
   const opts = styleOptions(), out = {};
-  for (const k of ["wall", "floor", "light", "feature", "wallpaper", "music", "puzzle"]) out[k] = s && opts[k].includes(s[k]) ? s[k] : DEFAULT_STYLE[k];
+  for (const k of ["wall", "floor", "light", "feature", "wallpaper", "music"]) out[k] = s && opts[k].includes(s[k]) ? s[k] : DEFAULT_STYLE[k];
   const hex = (v, fallback) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : fallback;
   out.paper = hex(s && s.paper, DEFAULT_STYLE.paper);
   out.tileA = hex(s && s.tileA, "");
@@ -325,7 +321,6 @@ app.post("/api/rooms", mutate(req => {
   const newId = () => crypto.randomBytes(5).toString("hex");
   const run = length > 1 ? newId() : "", look = cleanStyle({ ...style, run: "" });
   if (run) look.run = run;
-  if (needsFurniture(look)) return fail(400, FURNITURE_MSG);
 
   // Add the squares one at a time, then undo them all if the build isn't allowed.
   const before = growthPoints(), made = [];
@@ -392,15 +387,10 @@ app.put("/api/admin/rooms/:id", requireAdmin, mutate(req => {
   const cleanName = String(name || "").trim().slice(0, LIMITS.name);
   const cleanDesc = String(description || "").trim().slice(0, LIMITS.description);
   if (!cleanName) return fail(400, "A room needs a name.");
-  const look = cleanStyle({ ...cleanStyle(room.style), ...(style || {}) });
-  if (needsFurniture(look)) return fail(400, FURNITURE_MSG);
   room.name = cleanName;
   room.description = cleanDesc;
-  room.style = look;
-  // every square of a long corridor shares one puzzle and its furniture
-  const others = look.run ? Object.values(db.rooms).filter(r => r !== room && r.style.run === look.run) : [];
-  for (const r of others) r.style = { ...r.style, puzzle: look.puzzle, decor: look.decor };
-  return { body: { ok: true }, changes: { upsert: [room, ...others] } };
+  room.style = cleanStyle({ ...cleanStyle(room.style), ...(style || {}) });
+  return { body: { ok: true }, changes: { upsert: [room] } };
 }));
 
 // Delete a room. Doors into it become unbuilt paths again. If rooms beyond it would be cut
