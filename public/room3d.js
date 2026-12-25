@@ -433,14 +433,7 @@ function buildRoom(room, palettes, opts = {}) {
       label.position.set(0, side === "south" ? FRONT_H + 0.6 : DOOR_H + 0.4, side === "south" ? 0.5 : (side === "east" || side === "west") ? -1.5 : -1.0); g.add(label);
       ticks.push(t => { glow.material.opacity = 0.24 + 0.1 * Math.sin(t * 2.4); light.intensity = 5 + 1.5 * Math.sin(t * 2.4); });
     }
-    let bars = null;
-    if (state === "built" && opts.locked?.includes(room.id + ":" + side)) {
-      bars = new THREE.Group(); g.add(bars);
-      const iron = std(0x4a4d52, { metalness: 0.6, roughness: 0.5 });
-      for (let x = -1; x <= 1; x += 0.4) { const b = block(0.09, hitH, 0.09, iron, 1); b.position.set(x, hitH / 2, 0.1); bars.add(b); }
-      const rail = block(DOOR_W, 0.12, 0.12, iron, 1); rail.position.set(0, hitH * 0.6, 0.1); bars.add(rail);
-    }
-    doors[side] = { state, hit, bars, locked: !!bars };
+    doors[side] = { state, hit };
   }
 
   // Lighting
@@ -575,7 +568,7 @@ function buildRoom(room, palettes, opts = {}) {
     mk(new THREE.CylinderGeometry(1.05, 1.05, 3.4, 28, 1, true), new THREE.MeshBasicMaterial({ color: 0xcfe9ff, transparent: true, opacity: 0.2, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }), 0, 1.7, 0, open);
     const sky = mk(new THREE.CircleGeometry(1.05, 28), new THREE.MeshBasicMaterial({ color: 0xf2faff }), 0, 0.02, 0, open); sky.rotation.x = -Math.PI / 2;
     const day = new THREE.PointLight(0xcfe9ff, 14, 9, 2); day.position.set(0, 0.6, 0); open.add(day);
-    const signLocked = labelSprite("Sealed: Find axe, bow and Staircase Key", 3.0), signOpen = labelSprite("Climb to the surface", 2.4);
+    const signLocked = labelSprite("Sealed: find the axe, bow and key", 3.0), signOpen = labelSprite("Climb to the surface", 2.4);
     for (const s of [signLocked, signOpen]) { s.position.set(0, 2.3, FOOT_R + 0.2); group.add(s); }
     const hit = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 1.65, 4.4, 16),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
@@ -590,11 +583,6 @@ function buildRoom(room, palettes, opts = {}) {
 
   // Decorations: up to three, each in its own spot
   let slot = 0;
-  const search = [];   // furniture that can be searched
-  const searchable = (x, z) => {
-    const h = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 2, 12), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
-    h.position.set(x, 1, z); h.userData.index = search.length; group.add(h); search.push({ x, z, hit: h });
-  };
   const corners = [[-3.95, -3.95], [3.95, -3.95], [-3.95, 3.95], [3.95, 3.95]];
   const faceCentre = (x, z) => Math.atan2(-x, -z);
   function placeModel(entry, x, z, rotY, defaults) {
@@ -627,7 +615,7 @@ function buildRoom(room, palettes, opts = {}) {
       }
     } else if (item === "bookshelf") {
       const spots = [[-3.3, -HALF + 0.3, 0], [3.3, -HALF + 0.3, 0], [-HALF + 0.3, 3.4, Math.PI / 2], [HALF - 0.3, 3.4, -Math.PI / 2]];
-      const [bx, bz, br] = spots[Math.min(slot, 3)]; slot++; searchable(bx, bz);
+      const [bx, bz, br] = spots[Math.min(slot, 3)]; slot++;
       const shelf = new THREE.Group(); shelf.position.set(bx, 0, bz); shelf.rotation.y = br; group.add(shelf);
       mk(new THREE.BoxGeometry(1.8, 1.9, 0.06), dark, 0, 0.95, -0.2, shelf);
       for (const sx of [-0.9, 0.9]) mk(new THREE.BoxGeometry(0.08, 1.9, 0.5), wood2, sx, 0.95, 0, shelf);
@@ -641,7 +629,7 @@ function buildRoom(room, palettes, opts = {}) {
       colliders.push({ x: bx + Math.sin(br) * 0.3, z: bz + Math.cos(br) * 0.3, r: 0.85 });
     } else {
       const spot = corners[Math.min(slot, 3)]; slot++;
-      const [x, z] = spot, rot = faceCentre(x, z); searchable(x, z);
+      const [x, z] = spot, rot = faceCentre(x, z);
       const m = palettes.models && palettes.models.get(item);
       if (m) { placeModel(m, x, z, rot, { height: 1.1 }); continue; }
       const g = new THREE.Group(); g.position.set(x, 0, z); g.rotation.y = rot; group.add(g);
@@ -669,13 +657,6 @@ function buildRoom(room, palettes, opts = {}) {
     }
   }
 
-  let pushBlock = null;
-  if (opts.puzzle === "block") {
-    const button = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.6, 0.1, 24), std(0xd0342c, { emissive: 0x5a100c }));
-    button.position.set(-1.8, 0.05, 3.6); group.add(button);
-    const mesh = block(1, 1, 1, std(0xb08d57), 1); mesh.position.set(1.8, 0.5, 2.8); group.add(mesh);
-    pushBlock = { mesh, x: 1.8, z: 2.8, bx: -1.8, bz: 3.6, done: false };
-  }
   let item = null;
   if (opts.item) {
     const it = buildItem(opts.item); it.group.position.set(ITEM_SPOT[0], 0, ITEM_SPOT[1]); group.add(it.group);
@@ -683,7 +664,7 @@ function buildRoom(room, palettes, opts = {}) {
     item = { kind: opts.item, x: ITEM_SPOT[0], z: ITEM_SPOT[1], group: it.group, taken: false };
   }
 
-  return { group, colliders, doors, ticks, stairs, item, search, block: pushBlock, floor: floorType, ambient, lantern: style.light === "dark" ? 24 : 3, lightColor: L.glow };
+  return { group, colliders, doors, ticks, stairs, item, floor: floorType, ambient, lantern: style.light === "dark" ? 24 : 3, lightColor: L.glow };
 }
 
 
@@ -699,7 +680,7 @@ function buildRun(room, palettes, opts) {
     const skip = SIDES.filter(d => c.exits[d] && ids.includes(c.exits[d]));
     const style = c === main ? c.style : { ...c.style, feature: "none", decor: [], picture: "" };
     const here = !opts.itemAt || opts.itemAt === c.id;
-    const b = buildRoom({ ...c, style }, palettes, { ...opts, skip, item: here ? opts.item : null, puzzle: c === main ? opts.puzzle : "" });
+    const b = buildRoom({ ...c, style }, palettes, { ...opts, skip, item: here ? opts.item : null });
     b.group.position.set(x, 0, z);
     for (const [side, d] of Object.entries(b.doors)) {
       const key = c.id + ":" + side; d.hit.userData.dir = key;
@@ -727,8 +708,7 @@ export class RoomView {
     catch { return false; }
   }
 
-  constructor(container, { walls, lights, models = [], pictureColors = [], onExit, onUnbuilt, onItem, onSurface, onStep, onSealed, onSearch, onPressed, preview = false }) {
-    this.onSearch = onSearch; this.onPressed = onPressed;
+  constructor(container, { walls, lights, models = [], pictureColors = [], onExit, onUnbuilt, onItem, onSurface, onStep, onSealed, preview = false }) {
     this.container = container; this.palettes = { walls, lights, picture: pictureColors, models: new Map(models.map(m => [m.key, m])) }; this.preview = preview; this.onExit = onExit; this.onUnbuilt = onUnbuilt; this.onItem = onItem; this.onSurface = onSurface; this.onStep = onStep; this.onSealed = onSealed; this.unlocked = false;
     this.reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -789,10 +769,6 @@ export class RoomView {
   key(e, down) {
     const map = { arrowup: "n", w: "n", arrowdown: "s", s: "s", arrowleft: "w", a: "w", arrowright: "e", d: "e" };
     const name = e.key.toLowerCase(), k = map[name];
-    if (down && name === "e" && !e.repeat && this.inputOn && this.mode === "free" && this.room && !e.target.closest?.("input,textarea,select")) {
-      const i = this.room.search.findIndex(s => Math.hypot(s.x - this.pos.x, s.z - this.pos.z) < 2.2);
-      if (i >= 0 && this.puzzle) this.onSearch?.(i);
-    }
     if (down && this.mode === "surface" && (k || name === "escape")) { e.preventDefault(); this.exitSurface(); return; }
     if (!k) return;
     if (!down) { this.held.delete(k); return; }
@@ -816,43 +792,9 @@ export class RoomView {
     this.pointer(e);
     return this.raycaster.intersectObject(this.room.stairs.hit, false).length > 0;
   }
-  furnitureAt(e) {
-    if (!this.room || !this.puzzle || this.puzzle === "block") return -1;
-    this.pointer(e);
-    const hit = this.raycaster.intersectObjects(this.room.search.map(s => s.hit), false)[0];
-    return hit ? hit.object.userData.index : -1;
-  }
-  isLocked(dir) { return !!this.room?.doors[this.data.id + ":" + dir]?.locked; }
-  unlockDoors() { this.puzzle = ""; for (const d of Object.values(this.room.doors)) if (d.bars) { d.bars.visible = false; d.locked = false; } }
-  lockedNotice() {
-    if (this.t - (this.lastLocked || -9) < 3) return;
-    this.lastLocked = this.t; this.toast("That door is locked. Solve the room's puzzle first."); if (this.onSealed) this.onSealed();
-  }
-  resetBlock() {
-    const b = this.room?.block; if (!b || b.done) return;
-    b.x = 1.8; b.z = 2.8; b.mesh.position.set(b.x, 0.5, b.z); this.pos = { x: 0, z: 3.4 }; this.path = [];
-  }
-  push(p) { // the block slides straight along whichever side you push it from
-    const b = this.room.block, S = 0.5 + R;
-    let [x, z] = p;
-    if (!b || this.preview) return p;
-    const dx = b.x - x, dz = b.z - z;
-    if (Math.abs(dx) >= S || Math.abs(dz) >= S) return p;
-    const ax = Math.abs(dx) > Math.abs(dz), lim = HALF - 0.6;
-    if (!b.done) {
-      const nx = clamp(ax ? x + Math.sign(dx) * S : b.x, -lim, lim), nz = clamp(ax ? b.z : z + Math.sign(dz) * S, -lim, lim);
-      if (!this.room.colliders.some(c => Math.hypot(nx - c.x, nz - c.z) < c.r + 0.5)) { b.x = nx; b.z = nz; }
-      if (Math.hypot(b.x - b.bx, b.z - b.bz) < 0.6) { b.done = true; b.x = b.bx; b.z = b.bz; this.onPressed?.(); }
-      b.mesh.position.set(b.x, 0.5, b.z);
-    }
-    if (ax) x = b.x - Math.sign(dx) * S; else z = b.z - Math.sign(dz) * S;
-    return [x, z];
-  }
-  hover(e) { this.renderer.domElement.style.cursor = (this.furnitureAt(e) >= 0 || this.doorAt(e) || this.stairsAt(e)) ? "pointer" : "default"; }
+  hover(e) { this.renderer.domElement.style.cursor = (this.doorAt(e) || this.stairsAt(e)) ? "pointer" : "default"; }
   click(e) {
     if (!this.inputOn || this.mode !== "free" || !this.room) return;
-    const found = this.furnitureAt(e);
-    if (found >= 0) return this.onSearch?.(found);
     const dir = this.doorAt(e);
     if (dir) return this.walkToDoor(dir);
     if (this.stairsAt(e)) return this.walkToStairs();
@@ -896,7 +838,6 @@ export class RoomView {
     if (!this.room || this.mode !== "free" || !this.inputOn) return;
     const d = this.room.doors[dir] || this.room.doors[this.data.id + ":" + dir];
     if (!d) return;
-    if (d.locked) { this.lockedNotice(); return this.goTo(doorPoint(d, HALF - 0.9)); }
     const q = toDoor(d, this.pos.x, this.pos.z);
     const final = doorPoint(d, d.state === "built" ? HALF + 1.4 : UNBUILT_STOP + 0.5);
     this.path = (q.depth > HALF - 1.3 && Math.abs(q.lat) < LANE) ? [final] : [...this.plan([this.pos.x, this.pos.z], doorPoint(d, HALF - 1.3)), final];
@@ -954,13 +895,12 @@ export class RoomView {
     if (d) this.path = [doorPoint(d, HALF - 2.2)];
   }
 
-  setRoom(room, { enterFrom, item, itemAt, puzzle, locked } = {}) {
-    this.puzzle = puzzle;
+  setRoom(room, { enterFrom, item, itemAt } = {}) {
     this.surfaceOn = false; this.surfaceExiting = false; this.surfaceUI.style.display = "none";
     this.heroY = 0; this.stairT = 0; this.armedStairs = true;
     if (this.room) { this.scene.remove(this.room.group); disposeTree(this.room.group); }
     this.data = room;
-    this.room = buildRun(room, this.palettes, { itemAt, puzzle, locked, unlocked: this.unlocked, item: this.preview ? null : item }); this.scene.add(this.room.group);
+    this.room = buildRun(room, this.palettes, { itemAt, unlocked: this.unlocked, item: this.preview ? null : item }); this.scene.add(this.room.group);
     this.hemi.intensity = this.room.ambient;
     this.hero.lantern.intensity = this.room.lantern;
     this.busy = false; this.armed = true; this.inputOn = !this.preview; this.path = []; this.waitingDir = null; this.enterTime = 0;
@@ -1015,7 +955,7 @@ export class RoomView {
     if (len > 0) {
       mx /= len; mz /= len;
       const step = Math.min(SPEED * dt, this.path.length && !this.held.size ? Math.hypot(this.path[0][0] - this.pos.x, this.path[0][1] - this.pos.z) : 1e9);
-      const p = this.push(this.resolve(this.pos.x + mx * step, this.pos.z + mz * step));
+      const p = this.resolve(this.pos.x + mx * step, this.pos.z + mz * step);
       this.pos.x = p[0]; this.pos.z = p[1];
       const want = Math.atan2(mx, mz); let diff = want - this.facing;
       diff = Math.atan2(Math.sin(diff), Math.cos(diff)); this.facing += diff * Math.min(1, dt * 14);
@@ -1032,7 +972,7 @@ export class RoomView {
         const d = Math.hypot(this.pos.x, this.pos.z - FOOT_R);
         if (this.armedStairs && this.mode === "free" && d < 0.5) {
           if (this.unlocked) this.startClimb();
-          else { this.armedStairs = false; this.toast("The hatch at the top is sealed. Find the axe, the bow and the Staircase Key first."); if (this.onSealed) this.onSealed(); }
+          else { this.armedStairs = false; this.toast("The hatch at the top is sealed. Find the axe, the bow and the key first."); if (this.onSealed) this.onSealed(); }
         }
         else if (!this.armedStairs && d > 1.3) this.armedStairs = true;
       }
@@ -1047,7 +987,7 @@ export class RoomView {
     let [nx, nz] = this.clamp(x, z, R);
     for (const d of Object.values(this.room.doors)) {
       const q = toDoor(d, x, z);
-      if (d.locked || Math.abs(q.lat) > LANE || q.depth <= HALF - R || q.depth > HALF + 4) continue;
+      if (Math.abs(q.lat) > LANE || q.depth <= HALF - R || q.depth > HALF + 4) continue;
       const depth = Math.min(q.depth, d.state === "built" ? CORRIDOR_END : UNBUILT_STOP);
       [nx, nz] = doorPoint(d, depth);
       nx += Math.abs(q.oz) * q.lat; nz += Math.abs(q.ox) * q.lat;
@@ -1059,7 +999,6 @@ export class RoomView {
     for (const [k, d] of Object.entries(this.room.doors)) {
       const q = toDoor(d, this.pos.x, this.pos.z);
       if (Math.abs(q.lat) > LANE + 0.2 || q.depth > HALF + 4) continue;
-      if (d.locked) { if (q.depth > HALF - R - 0.15) this.lockedNotice(); continue; }
       if (d.state === "built" && q.depth > HALF + 0.3 && !this.busy) {
         this.busy = true; this.mode = "leave"; this.leave = [q.ox, q.oz]; this.path = [];
         this.fadeOut(); this.onExit(d.side, d.target);
