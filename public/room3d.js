@@ -9,6 +9,7 @@
 //   view.walkToDoor(dir)                send the character to a door (used by the door buttons)
 //   view.fadeOut() / view.setInputEnabled(bool) / view.cancelUnbuilt() / view.cancelBusy()
 import * as THREE from "three";
+import { Battle } from "./enemies.js";
 
 // ---- sizes (1 unit is roughly a metre) -----------------------------------------------------
 const HALF = 5;            // the room's floor runs from -5 to 5 in x and z
@@ -769,6 +770,9 @@ export class RoomView {
   key(e, down) {
     const map = { arrowup: "n", w: "n", arrowdown: "s", s: "s", arrowleft: "w", a: "w", arrowright: "e", d: "e" };
     const name = e.key.toLowerCase(), k = map[name];
+    if (down && this.fighting && this.inputOn && (name === " " || name === "f") && !e.target.closest?.("input,textarea,select,button")) {
+      e.preventDefault(); this.battle.attack(); return;
+    }
     if (down && this.mode === "surface" && (k || name === "escape")) { e.preventDefault(); this.exitSurface(); return; }
     if (!k) return;
     if (!down) { this.held.delete(k); return; }
@@ -795,6 +799,7 @@ export class RoomView {
   hover(e) { this.renderer.domElement.style.cursor = (this.doorAt(e) || this.stairsAt(e)) ? "pointer" : "default"; }
   click(e) {
     if (!this.inputOn || this.mode !== "free" || !this.room) return;
+    if (this.fighting) { this.pointer(e); if (this.battle.click(this.raycaster)) return; this.battle.chase = null; }
     const dir = this.doorAt(e);
     if (dir) return this.walkToDoor(dir);
     if (this.stairsAt(e)) return this.walkToStairs();
@@ -834,7 +839,14 @@ export class RoomView {
     out.push(to); return out;
   }
   goTo(p) { this.path = this.plan([this.pos.x, this.pos.z], p); }
+  startBattle(options) {
+    this.battle?.end();
+    this.battle = new Battle(this, { ...options, where: this.path.at(-1) || [this.pos.x, this.pos.z] });
+  }
+  get fighting() { return !!this.battle?.active; }
+  shut() { if (this.t - (this.lastShut || -9) > 3) { this.lastShut = this.t; this.toast("Defeat the enemies before you leave!"); } }
   walkToDoor(dir) {
+    if (this.fighting) return this.shut();
     if (!this.room || this.mode !== "free" || !this.inputOn) return;
     const d = this.room.doors[dir] || this.room.doors[this.data.id + ":" + dir];
     if (!d) return;
@@ -896,6 +908,7 @@ export class RoomView {
   }
 
   setRoom(room, { enterFrom, item, itemAt } = {}) {
+    if (this.battle && this.data?.id !== room.id) { this.battle.end(); this.battle = null; }
     this.surfaceOn = false; this.surfaceExiting = false; this.surfaceUI.style.display = "none";
     this.heroY = 0; this.stairT = 0; this.armedStairs = true;
     if (this.room) { this.scene.remove(this.room.group); disposeTree(this.room.group); }
@@ -925,7 +938,7 @@ export class RoomView {
     if (!this.room) { this.renderer.render(this.scene, this.camera); return; }
     this.move(dt);
     for (const tick of this.room.ticks) tick(this.t, this);
-    this.animateHero(dt); this.placeCamera();
+    this.animateHero(dt); this.battle?.tick(dt); this.placeCamera();
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -968,7 +981,7 @@ export class RoomView {
         it.taken = true; it.group.visible = false;
         if (this.onItem) this.onItem(it.kind);
       }
-      if (this.room.stairs && !this.preview) {
+      if (this.room.stairs && !this.preview && !this.fighting) {
         const d = Math.hypot(this.pos.x, this.pos.z - FOOT_R);
         if (this.armedStairs && this.mode === "free" && d < 0.5) {
           if (this.unlocked) this.startClimb();
@@ -986,6 +999,7 @@ export class RoomView {
     }
     let [nx, nz] = this.clamp(x, z, R);
     for (const d of Object.values(this.room.doors)) {
+      if (this.fighting && this.mode !== "enter") { if (toDoor(d, x, z).depth > HALF - R && Math.abs(toDoor(d, x, z).lat) < LANE) this.shut(); continue; }
       const q = toDoor(d, x, z);
       if (Math.abs(q.lat) > LANE || q.depth <= HALF - R || q.depth > HALF + 4) continue;
       const depth = Math.min(q.depth, d.state === "built" ? CORRIDOR_END : UNBUILT_STOP);
@@ -996,6 +1010,7 @@ export class RoomView {
   }
 
   checkDoors() {
+    if (this.fighting) return;
     for (const [k, d] of Object.entries(this.room.doors)) {
       const q = toDoor(d, this.pos.x, this.pos.z);
       if (Math.abs(q.lat) > LANE + 0.2 || q.depth > HALF + 4) continue;

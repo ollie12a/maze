@@ -446,6 +446,10 @@ async function api(url, opts) {
 }
 
 async function go(id, opts = {}) {
+  if (view?.fighting) { // no slipping away by map, button or Back
+    if (current && location.hash.slice(1) !== current.id) history.replaceState(null, "", "#" + current.id);
+    view.shut(); return;
+  }
   try {
     const { room, cells, preview: pv, totalRooms, epoch: ep, removed } = await api("/api/rooms/" + encodeURIComponent(id));
     if (view) await view.fadeOut(); // no-op if a door already started the fade
@@ -484,6 +488,7 @@ function render(total, opts = {}) {
     $("stage").setAttribute("aria-label", $("scene").getAttribute("aria-label"));
     view.setActive(true);
     view.setRoom(current, { enterFrom: opts.enterFrom, item: itemHere(), itemAt: itemCell()?.id });
+    spawnEnemies();
     // The build form can leave the page scrolled down; bring the room back into view.
     $("stage").scrollIntoView({ behavior: "auto", block: "nearest" });
   }
@@ -511,6 +516,7 @@ function render(total, opts = {}) {
 
 // A door button: the character walks to the door, and the 3D view calls onExit/onUnbuilt on arrival.
 function takeDoor(d, target) {
+  if (view?.fighting) return view.shut();
   if (view && !REDUCED_MOTION) view.walkToDoor(d);
   else if (target === null) openBuilder(d);
   else go(target, { enterFrom: OPPOSITE[d] });
@@ -543,6 +549,7 @@ function buildCompass(enterDir, around) {
 const readExits = () => [...$("cpick").querySelectorAll('.cp[data-state="open"]')].map(b => b.dataset.dir);
 
 function openBuilder(dir) {
+  if (view?.fighting) return view.shut();
   if (view) { view.setInputEnabled(false); view.setActive(false); }   // the room view rests while you design
   buildDir = dir;
   $("rlen").value = "1";
@@ -836,6 +843,28 @@ async function collectItem() {
 // ---- 3D view (falls back to the flat picture and buttons if anything goes wrong) ------------
 const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let view = null, previewView = null;
+
+// ---- enemies: orcs once you have the axe, bats as well once you have the bow (see enemies.js) ----
+const ORC_CHANCE = 0.5, BAT_CHANCE = 0.5;   // how often each appears when you enter a room
+let lastPlace = null;
+function spawnEnemies() {
+  const place = current.style.run || current.id;   // a long corridor counts as one room
+  if (place === lastPlace) return;
+  lastPlace = place;
+  if ((current.cells || [current]).some(c => c.x === 0 && c.y === 0)) return;   // the entrance is always safe
+  const test = new URLSearchParams(location.search).get("test");   // ?test=orcs or ?test=bats, for trying it out
+  const stage = test === "bats" ? 2 : test === "orcs" ? 1 : quest.stage;
+  const some = max => 1 + Math.floor(Math.random() * max);
+  const orcs = stage >= 1 && Math.random() < ORC_CHANCE ? some(2) : 0;
+  const bats = stage >= 2 && Math.random() < BAT_CHANCE ? some(3) : 0;
+  if (!orcs && !bats) return;
+  view.startBattle({ orcs, bats,
+    onHit: () => { if (audio) audio.clunk(); },
+    onWin: () => { view.toast("Room cleared! The way is open."); if (audio) audio.chime(); },
+    onLose: async () => { view.toast("You were knocked out and carried back to the entrance.", 6000); const { id } = await api("/api/start"); go(id); },
+  });
+  view.toast(orcs && bats ? "Orcs and bats!" : orcs ? "Orcs!" : "Bats!");
+}
 try {
   const { RoomView } = await import("/room3d.js");
   if (RoomView.supported()) {
