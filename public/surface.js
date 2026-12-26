@@ -245,9 +245,10 @@ function buildLand(cx, cy) {
     }
     for (const d of ["n", "e"]) {
       const kind = sideAt(x, y, d);
-      if (kind === "open" || kind === "sea" || seaCells.has(x + "," + y) || seaCells.has((x + DIRS[d][0]) + "," + (y + DIRS[d][1]))) continue;
+      const off = inland(x, y, d);
+      if (kind === "open" || kind === "sea" || off === null) continue;
       const b = barrier(kind, seed + (d === "n" ? 3 : 7));
-      b.position.set(wx + (d === "e" ? HALF : 0), d === "e" ? 0.012 : 0, wz - (d === "n" ? HALF : 0));
+      b.position.set(wx + (d === "e" ? HALF + off : 0), 0, wz - (d === "n" ? HALF + off : 0));
       if (d === "e") b.rotation.y = Math.PI / 2;
       if (kind !== "sea") for (const o of b.children) {
         v.copy(o.position).applyEuler(b.rotation).add(b.position);
@@ -257,6 +258,11 @@ function buildLand(cx, cy) {
     }
   }
   return land;
+}
+// how far a barrier moves off its edge to stay on dry land, or null if both sides are water
+function inland(x, y, d) {
+  const [dx, dy] = DIRS[d], own = seaCells.has(x + "," + y), other = seaCells.has((x + dx) + "," + (y + dy));
+  return own && other ? null : other ? -2.2 : own ? 2.2 : 0;
 }
 function drawMap(cx, cy, sx, sy) {
   const map = document.getElementById("map"), N = "http://www.w3.org/2000/svg", C = 24, out = [];
@@ -404,6 +410,14 @@ export function openSurface(view, audio) {
   };
   save.onclick = async () => {
     const sides = {}; for (const d in picks) sides[d] = picks[d].value;
+    const floods = Object.keys(DIRS).some(d => {
+      const [dx, dy] = DIRS[d];
+      return !picks[d].disabled && sides[d] === "sea" && staircases.some(r => {
+        const rx = r.x - here[0], ry = r.y - here[1], out = rx * dx + ry * dy, across = rx * dy + ry * dx;
+        return out >= 1 && out <= 10 && across >= -4 && across <= 5;
+      });
+    });
+    if (floods) { msg.textContent = "A sea there would flood a staircase. Choose another side."; return; }
     try {
       const res = await fetch("/api/surface", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ x: here[0], y: here[1], sides }) });
       const data = await res.json();
@@ -483,9 +497,10 @@ export function openSurface(view, audio) {
   function resolve() {
     const cx = Math.round(pos.x / CELL), cy = Math.round(-pos.z / CELL), R = 1.6;
     for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const d of ["n", "e"]) {
-      if (["open", "sea"].includes(sideAt(x, y, d))) continue;
-      const nx = d === "n" ? Math.max(x * CELL - HALF, Math.min(x * CELL + HALF, pos.x)) : x * CELL + HALF;
-      const nz = d === "e" ? Math.max(-y * CELL - HALF, Math.min(-y * CELL + HALF, pos.z)) : -y * CELL - HALF;
+      const off = inland(x, y, d);
+      if (["open", "sea"].includes(sideAt(x, y, d)) || off === null) continue;
+      const nx = d === "n" ? Math.max(x * CELL - HALF, Math.min(x * CELL + HALF, pos.x)) : x * CELL + HALF + off;
+      const nz = d === "e" ? Math.max(-y * CELL - HALF, Math.min(-y * CELL + HALF, pos.z)) : -y * CELL - HALF - off;
       const dx = pos.x - nx, dz = pos.z - nz, dist = Math.hypot(dx, dz);
       if (dist > 0.001 && dist < R) { pos.x = nx + dx / dist * R; pos.z = nz + dz / dist * R; }
     }
@@ -506,7 +521,7 @@ export function openSurface(view, audio) {
         const was = wetness(pos.x, pos.z);
         pos[axis] += amount / len * SPEED * dt;
         const now = wetness(pos.x, pos.z);
-        if (now > 0.47 && now > was) pos[axis] -= amount / len * SPEED * dt;
+        if (now > 0.53 && now > was) pos[axis] -= amount / len * SPEED * dt;
       }
       resolve();
       const turn = Math.atan2(mx, mz) - facing;
