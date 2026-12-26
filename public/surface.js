@@ -176,9 +176,13 @@ function put(parent, geo, m, x, y, z, sx, sy, sz) {
 }
 // 3D models from the Stylized Nature MegaKit by Quaternius (CC0), in public/models/nature
 const models = {};
+// counted so the loading bar can show how far along we are
+const progress = { done: 0, total: 0 };
+const tracked = promise => { progress.total++; return promise.finally(() => progress.done++); };
+const loadModel = url => tracked(new GLTFLoader().loadAsync(url));
 const HEIGHTS = { CommonTree_1: 5.5, CommonTree_3: 4.6, CommonTree_5: 5, Pine_1: 6, Pine_3: 5.2, TwistedTree_2: 5, Bush_Common: 1.1, Rock_Medium_1: 2.4, Rock_Medium_2: 2 };
 const loaded = Promise.all(Object.entries(HEIGHTS).map(([name, height]) =>
-  new GLTFLoader().loadAsync("/models/nature/" + name + ".glb").then(({ scene }) => {
+  loadModel("/models/nature/" + name + ".glb").then(({ scene }) => {
     scene.traverse(o => {
       if (!o.isMesh) return;
       const old = o.material, leafy = old.name.startsWith("Leaves");
@@ -201,7 +205,7 @@ const HOMES = ["home_A", "home_B"].flatMap(k => ["red", "blue", "green", "yellow
 const SPECIALS = ["tavern_red", "church_blue", "blacksmith_blue", "market_red", "windmill_red", "well_red"];
 const PROPS = ["barrel", "crate_A_big", "sack", "wheelbarrow"];
 const villageLoaded = Promise.all([...HOMES, ...SPECIALS, ...PROPS].map(name =>
-  new GLTFLoader().loadAsync("/models/village/" + name + ".glb").then(({ scene }) => {
+  loadModel("/models/village/" + name + ".glb").then(({ scene }) => {
     scene.traverse(o => {
       if (o.isMesh) o.material = new THREE.MeshToonMaterial({ gradientMap: bands, map: o.material.map });
     });
@@ -491,7 +495,7 @@ export function openSurface(view, audio) {
 
   function cleanup() {
     if (finished) return;
-    finished = true; clearInterval(watch); sound.stop(); ui.remove(); panel.remove();
+    finished = true; clearInterval(watch); sound.stop(); ui.remove(); panel.remove(); loading.remove();
     title.textContent = "Your map"; legend.hidden = false;
     dungeonText.forEach(el => { el.style.display = ""; });
     removeEventListener("keydown", onKey, true); removeEventListener("keyup", onKey, true);
@@ -554,8 +558,19 @@ export function openSurface(view, audio) {
   }
   let facing = 0;
   // stay dark until the buildings, trees and saved squares are ready (but never longer than 8 seconds)
-  Promise.race([Promise.all([gotSquares, gotStairs, loaded, villageLoaded]), new Promise(done => setTimeout(done, 8000))])
-    .then(() => setTimeout(() => { if (!finished) view.fadeIn(); }, 250));
+  const loading = document.createElement("div"), track = document.createElement("div"), fill = document.createElement("div");
+  loading.style.cssText = "position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.6rem;background:#0b0f10;color:#ffe2a8;font:600 1rem system-ui,sans-serif";
+  loading.setAttribute("role", "status");
+  track.style.cssText = "width:min(70%,20rem);height:.9rem;border:2px solid #e0a043;border-radius:2px;overflow:hidden";
+  fill.style.cssText = "width:0;height:100%;background:#e0a043;transition:width .2s";
+  track.append(fill); loading.append("Climbing to the surface\u2026", track); view.container.append(loading);
+  const counted = [tracked(gotSquares), tracked(gotStairs)];
+  const tick = setInterval(() => { fill.style.width = 100 * progress.done / progress.total + "%"; }, 100);
+  Promise.race([Promise.all([...counted, loaded, villageLoaded]), new Promise(done => setTimeout(done, 8000))])
+    .then(() => {
+      clearInterval(tick); fill.style.width = "100%";
+      setTimeout(() => { loading.remove(); if (!finished) view.fadeIn(); }, 300);
+    });
 
   view.renderer.setAnimationLoop(() => {
     const now = performance.now(), dt = Math.min((now - last) / 1000, 0.05); last = now; t += dt; time.value = t;
