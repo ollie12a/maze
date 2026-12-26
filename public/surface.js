@@ -397,7 +397,7 @@ export function openSurface(view, audio) {
   }
   const startRoom = { id: home.id, x: startX, y: startY };
   staircases = [startRoom]; drawWells();
-  fetch("/api/staircases").then(r => r.json()).then(d => {
+  const gotStairs = fetch("/api/staircases").then(r => r.json()).then(d => {
     staircases = [startRoom, ...d.rooms.filter(r => r.id !== startRoom.id)]; drawWells(); cellKey = "";
   }).catch(() => console.warn("Couldn't list the other staircases."));
   loaded.then(() => { cellKey = ""; });
@@ -455,7 +455,7 @@ export function openSurface(view, audio) {
       squares = data.squares; cellKey = ""; panel.style.display = "none";
     } catch (e) { msg.textContent = e.message || "Couldn't save."; }
   };
-  fetch("/api/surface").then(r => r.json()).then(d => { squares = d.squares || {}; cellKey = ""; })
+  const gotSquares = fetch("/api/surface").then(r => r.json()).then(d => { squares = d.squares || {}; cellKey = ""; })
     .catch(() => { label.textContent = "Couldn't load buildings"; });
 
   const pos = { x: startX * CELL, z: -startY * CELL + 2 }, held = new Set(), canvas = view.renderer.domElement;
@@ -553,7 +553,9 @@ export function openSurface(view, audio) {
     return crossed.every(d => ["open", "sea"].includes(sideAt(x, y, d)));
   }
   let facing = 0;
-  view.fadeIn();
+  // stay dark until the buildings, trees and saved squares are ready (but never longer than 8 seconds)
+  Promise.race([Promise.all([gotSquares, gotStairs, loaded, villageLoaded]), new Promise(done => setTimeout(done, 8000))])
+    .then(() => setTimeout(() => { if (!finished) view.fadeIn(); }, 250));
 
   view.renderer.setAnimationLoop(() => {
     const now = performance.now(), dt = Math.min((now - last) / 1000, 0.05); last = now; t += dt; time.value = t;
