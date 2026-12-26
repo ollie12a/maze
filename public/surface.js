@@ -265,7 +265,7 @@ export function openSurface(view, audio) {
   const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 400);
   const far = backdrop(); scene.add(far);
   let lift = 0;
-  const hero = view.hero.root.clone(); hero.visible = true; scene.add(hero);
+  const hero = view.hero.root.clone(); hero.visible = true; hero.rotation.set(0, 0, 0); scene.add(hero);
   const [legL, legR, armL, armR] = hero.children[0].children.slice(-4);
   // the hatch you came out of
   const sx = startX * CELL, sz = -startY * CELL;
@@ -363,15 +363,19 @@ export function openSurface(view, audio) {
   // if the page changes room some other way (map, Back button), tidy up
   const watch = setInterval(() => { if (view.mode !== "surface") cleanup(); }, 200);
 
-  // Move one direction at a time, stopping at any barrier.
-  function move(axis, amount) {
-    const cx = Math.round(pos.x / CELL), cy = Math.round(-pos.z / CELL);
-    const lx = pos.x - cx * CELL, lz = pos.z + cy * CELL, l = axis === "x" ? lx : lz, other = axis === "x" ? lz : lx;
-    let next = l + amount;
-    const dir = axis === "x" ? (amount > 0 ? "e" : "w") : (amount > 0 ? "s" : "n");
-    if (Math.abs(next) > 3.1 && (sideAt(cx, cy, dir) !== "open" || Math.abs(other) > 3.1)) next = Math.max(-3.1, Math.min(3.1, next));
-    pos[axis] += next - l;
+  // Barriers are solid lines: push the hero out of any that are too close, which lets him slide round their ends.
+  function resolve() {
+    const cx = Math.round(pos.x / CELL), cy = Math.round(-pos.z / CELL), R = 1.6;
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const d of ["n", "e"]) {
+      if (sideAt(x, y, d) === "open") continue;
+      const nx = d === "n" ? Math.max(x * CELL - HALF, Math.min(x * CELL + HALF, pos.x)) : x * CELL + HALF;
+      const nz = d === "e" ? Math.max(-y * CELL - HALF, Math.min(-y * CELL + HALF, pos.z)) : -y * CELL - HALF;
+      const dx = pos.x - nx, dz = pos.z - nz, dist = Math.hypot(dx, dz);
+      if (dist > 0.001 && dist < R) { pos.x = nx + dx / dist * R; pos.z = nz + dz / dist * R; }
+    }
   }
+  let facing = 0;
+  view.fadeIn();
 
   view.renderer.setAnimationLoop(() => {
     const now = performance.now(), dt = Math.min((now - last) / 1000, 0.05); last = now; t += dt; time.value = t;
@@ -382,8 +386,10 @@ export function openSurface(view, audio) {
     }
     const len = Math.hypot(mx, mz), before = { ...pos };
     if (len) {
-      move("x", mx / len * SPEED * dt); move("z", mz / len * SPEED * dt);
-      hero.rotation.y = Math.atan2(mx, mz);
+      pos.x += mx / len * SPEED * dt; pos.z += mz / len * SPEED * dt;
+      resolve();
+      const turn = Math.atan2(mx, mz) - facing;
+      facing += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(1, dt * 14);
     }
     const walked = Math.hypot(pos.x - before.x, pos.z - before.z), was = Math.floor(stride / 1.4);
     stride += walked;
@@ -402,6 +408,7 @@ export function openSurface(view, audio) {
     const swing = walked > 0.001 ? Math.sin(stride * 2.6) * 0.75 : 0;
     legL.rotation.x = swing; legR.rotation.x = -swing; armL.rotation.x = -swing * 0.85; armR.rotation.x = swing * 0.85;
     const y = hill(pos.x, pos.z);
+    hero.rotation.set(0, facing, 0);
     hero.position.set(pos.x, y + (walked > 0.001 ? Math.abs(Math.sin(stride * 2.2)) * 0.08 : 0), pos.z);
     heroAt.value.copy(hero.position);
     // walk back onto the hatch to go down
