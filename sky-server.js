@@ -1,13 +1,35 @@
 // Saves the sky: springs, clouds, rainbows and parachutes. Postgres if DATABASE_URL is set, otherwise sky.json.
 const fs = require("fs"), path = require("path");
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
-// Thunderclouds are natural. The same sum is in public/sky.js.
+// Where the first thunderclouds go. After that, the admin page moves them.
 const storm = (x, y) => (((x * 73856093) ^ (y * 19349663)) >>> 0) % 7 === 3;
 
-module.exports = function (app) {
+const hash = s => require("crypto").createHash("sha256").update(String(s)).digest("hex");
+
+module.exports = function (app, requireAdmin) {
   const file = path.join(__dirname, "sky.json");
   let pool = null, sky = { springs: {}, clouds: {} }, queue = Promise.resolve();
   const builds = new Map();
+  // squares taken by a cloud or by the middle of a rainbow
+  function used(data) {
+    const set = new Set();
+    for (const [k, c] of Object.entries(data.clouds)) {
+      set.add(k);
+      const [x, y] = k.split(",").map(Number);
+      for (const d of c.links) set.add((x + DIRS[d][0]) + "," + (y + DIRS[d][1]));
+    }
+    return set;
+  }
+  async function save(data) {
+    if (pool) await pool.query("INSERT INTO sky VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data", [JSON.stringify(data)]);
+    else fs.writeFileSync(file, JSON.stringify(data));
+  }
+  // what a visitor may see: whose cloud is whose stays private, apart from their own
+  function shown(req) {
+    const me = hash(req.get("x-builder") || ""), clouds = {};
+    for (const [k, { owner, made, ...c }] of Object.entries(sky.clouds)) clouds[k] = { ...c, mine: !owner || owner === me };
+    return { springs: sky.springs, storms: sky.storms, clouds };
+  }
   const ready = (async () => {
     if (process.env.DATABASE_URL) {
       const { Pool } = require("pg");
@@ -17,11 +39,18 @@ module.exports = function (app) {
       const { rows } = await pool.query("SELECT data FROM sky WHERE id = 1");
       if (rows.length) sky = rows[0].data;
     } else if (fs.existsSync(file)) sky = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!sky.storms) {
+      // scatter the first storms, keeping clear of clouds and rainbows already built
+      const busy = used(sky);
+      sky.storms = {};
+      for (let x = -15; x <= 15; x++) for (let y = -15; y <= 15; y++) if (storm(x, y) && !busy.has(x + "," + y)) sky.storms[x + "," + y] = true;
+      await save(sky);
+    }
   })();
   ready.catch(e => console.error("Sky storage failed:", e.message));
 
-  app.get("/api/sky", async (_req, res) => {
-    try { await ready; res.json(sky); } catch { res.status(500).json({ error: "The sky couldn't load." }); }
+  app.get("/api/sky", async (req, res) => {
+    try { await ready; res.json(shown(req)); } catch { res.status(500).json({ error: "The sky couldn't load." }); }
   });
   app.post("/api/sky", (req, res) => {
     queue = queue.then(async () => {
@@ -29,33 +58,61 @@ module.exports = function (app) {
       const { type, x, y, d } = req.body || {};
       const fail = error => res.status(400).json({ error });
       if (!Number.isInteger(x) || !Number.isInteger(y) || Math.abs(x) > 10000 || Math.abs(y) > 10000) return fail("That isn't a valid spot.");
+      const token = req.get("x-builder");
+      if (!token || token.length > 100) return fail("Please reload the page and try again.");
+      const me = hash(token);
       const next = JSON.parse(JSON.stringify(sky)), k = x + "," + y;
       const crowded = (cx, cy) => Object.keys(next.clouds).some(c => {
         const [a, b] = c.split(",").map(Number);
         return c !== cx + "," + cy && Math.abs(a - cx) <= 1 && Math.abs(b - cy) <= 1;
       });
       if (type === "spring") {
-        if (storm(x, y)) return fail("A thundercloud is overhead. Try another square.");
+        if (next.storms[k]) return fail("A thundercloud is overhead. Try another square.");
         if (crowded(x, y)) return fail("There's a cloud too close overhead. Try another square.");
         next.springs[k] = true;
-        next.clouds[k] = next.clouds[k] || { links: [] };
+        next.clouds[k] = next.clouds[k] || { links: [], owner: me };
       } else if ((type === "rainbow" || type === "chute") && next.clouds[k] && DIRS[d]) {
-        if (type === "chute") next.clouds[k].chute = d;
-        else {
+        if (type === "chute") {
+          const owner = next.clouds[k].owner;
+          if (owner && owner !== me) return fail("Someone else built this cloud, so only they can put a parachute on it.");
+          next.clouds[k].chute = d;
+        } else {
           const [dx, dy, back] = DIRS[d], tx = x + dx * 2, ty = y + dy * 2, t = tx + "," + ty;
-          if (storm(tx, ty)) return fail("A thundercloud is in the way.");
+          if (next.storms[t] || next.storms[(x + dx) + "," + (y + dy)]) return fail("A thundercloud is in the way.");
+          if (next.clouds[k].links.includes(d)) return fail("There's already a rainbow that way.");
+          if ((next.clouds[k].made || 0) >= 2) return fail("Two rainbows have already been built from this cloud.");
           if (!next.clouds[t] && crowded(tx, ty)) return fail("There isn't room for a cloud that way.");
-          next.clouds[t] = next.clouds[t] || { links: [] };
-          if (!next.clouds[k].links.includes(d)) next.clouds[k].links.push(d);
+          next.clouds[t] = next.clouds[t] || { links: [], owner: me };
+          next.clouds[k].made = (next.clouds[k].made || 0) + 1;
+          next.clouds[k].links.push(d);
           if (!next.clouds[t].links.includes(back)) next.clouds[t].links.push(back);
         }
       } else return fail("You can't build that here.");
       const recent = (builds.get(req.ip) || []).filter(t => Date.now() - t < 3600e3);
       if (recent.length >= 20) return res.status(429).json({ error: "You've built a lot this hour. Try again later." });
-      if (pool) await pool.query("INSERT INTO sky VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data", [JSON.stringify(next)]);
-      else fs.writeFileSync(file, JSON.stringify(next));
+      await save(next);
       sky = next; builds.set(req.ip, [...recent, Date.now()]);
-      res.json(sky);
+      res.json(shown(req));
     }).catch(e => { console.error(e); res.status(500).json({ error: "Couldn't save. Please try again." }); });
   });
+
+  // Admin: PUT adds a thundercloud (or moves the one at "from"), DELETE removes one.
+  const admin = remove => (req, res) => {
+    queue = queue.then(async () => {
+      await ready;
+      const { x, y, from } = req.body || {}, k = x + "," + y;
+      if (!Number.isInteger(x) || !Number.isInteger(y)) return res.status(400).json({ error: "That isn't a valid spot." });
+      const next = { ...sky, storms: { ...sky.storms } };
+      if (remove) delete next.storms[k];
+      else {
+        if (used(sky).has(k)) return res.status(400).json({ error: "A cloud or rainbow is already there." });
+        if (from) delete next.storms[from];
+        next.storms[k] = true;
+      }
+      await save(next); sky = next;
+      res.json(shown(req));
+    }).catch(e => { console.error(e); res.status(500).json({ error: "Couldn't save. Please try again." }); });
+  };
+  app.put("/api/admin/sky", requireAdmin, admin(false));
+  app.delete("/api/admin/sky", requireAdmin, admin(true));
 };
