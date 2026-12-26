@@ -335,7 +335,11 @@ function makeSound(prefs) {
 
 // ---- walking about ---------------------------------------------------------------
 export function openSurface(view, audio) {
-  const startX = view.data.x, startY = view.data.y, music = audio ? audio.playing : "none";
+  // in a corridor, come up at the square that has the staircase (same rule as server.js)
+  const cells = view.data.cells || [view.data];
+  const upright = cells.length > 1 && cells[0].x === cells[1].x;
+  const home = cells[upright ? cells.length - 1 : (cells.length - 1) >> 1];
+  const startX = home.x, startY = home.y, music = audio ? audio.playing : "none";
   if (audio) audio.setMusic("none");
   const sound = makeSound(audio ? audio.prefs : { sfx: true });
   view.surfaceUI.style.display = "none";
@@ -366,7 +370,7 @@ export function openSurface(view, audio) {
       put(g, leaves, M.gold, 0, 2.15, 0, 0.18, 0.22, 0.18);
     }
   }
-  const startRoom = { id: view.data.id, x: startX, y: startY };
+  const startRoom = { id: home.id, x: startX, y: startY };
   staircases = [startRoom]; drawWells();
   fetch("/api/staircases").then(r => r.json()).then(d => {
     staircases = [startRoom, ...d.rooms.filter(r => r.id !== startRoom.id)]; drawWells(); cellKey = "";
