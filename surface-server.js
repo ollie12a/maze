@@ -3,7 +3,7 @@ const fs = require("fs"), path = require("path");
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
 const TYPES = ["open", "trees", "sea", "cliff", "house"];
 
-module.exports = function (app) {
+module.exports = function (app, requireAdmin) {
   const file = path.join(__dirname, "surface.json");
   let pool = null, squares = {}, queue = Promise.resolve();
   const builds = new Map();
@@ -33,6 +33,33 @@ module.exports = function (app) {
   app.get("/api/surface", async (_req, res) => {
     try { await ready; res.json({ squares }); } catch { res.status(500).json({ error: "The surface couldn't load." }); }
   });
+  // Admin: change one square, or reset it to open grass. Sides shared with built neighbours change too.
+  const adminChange = reset => (req, res) => {
+    queue = queue.then(async () => {
+      await ready;
+      const { x, y, sides } = req.body || {};
+      if (!Number.isInteger(x) || !Number.isInteger(y) || (!reset && !sides)) return res.status(400).json({ error: "That isn't a valid spot." });
+      const pos = x + "," + y, changed = {}, next = {};
+      for (const [d, [dx, dy, back]] of Object.entries(DIRS)) {
+        next[d] = !reset && TYPES.includes(sides[d]) ? sides[d] : "open";
+        const k = (x + dx) + "," + (y + dy);
+        if (squares[k]) changed[k] = { ...squares[k], [back]: next[d] };
+      }
+      if (!reset) changed[pos] = next;
+      if (pool) {
+        if (reset) await pool.query("DELETE FROM surface WHERE pos = $1", [pos]);
+        for (const [k, v] of Object.entries(changed))
+          await pool.query("INSERT INTO surface VALUES ($1, $2) ON CONFLICT (pos) DO UPDATE SET sides = EXCLUDED.sides", [k, JSON.stringify(v)]);
+      }
+      Object.assign(squares, changed);
+      if (reset) delete squares[pos];
+      if (!pool) fs.writeFileSync(file, JSON.stringify(squares));
+      res.json({ squares });
+    }).catch(e => { console.error(e); res.status(500).json({ error: "Couldn't save. Please try again." }); });
+  };
+  app.put("/api/admin/surface", requireAdmin, adminChange(false));
+  app.delete("/api/admin/surface", requireAdmin, adminChange(true));
+
   app.post("/api/surface", (req, res) => {
     queue = queue.then(async () => {
       await ready;
