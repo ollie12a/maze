@@ -295,6 +295,9 @@ export function openSurface(view, audio) {
   const savedMap = document.getElementById("map"), oldNodes = [...savedMap.childNodes], oldBox = savedMap.getAttribute("viewBox");
   const title = document.getElementById("mapTitle"), legend = document.querySelector(".mapwrap > .legend");
   title.textContent = "Your map (surface)"; legend.hidden = true;
+  // hide the text about the dungeon room you left
+  const dungeonText = ["name", "desc", "hint", "compass", "meta"].map(id => document.getElementById(id));
+  dungeonText.forEach(el => { el.style.display = "none"; });
   let here = [startX, startY];
   build.onclick = () => {
     panel.style.display = panel.style.display === "flex" ? "none" : "flex";
@@ -348,6 +351,7 @@ export function openSurface(view, audio) {
     if (finished) return;
     finished = true; clearInterval(watch); sound.stop(); ui.remove(); panel.remove();
     title.textContent = "Your map"; legend.hidden = false;
+    dungeonText.forEach(el => { el.style.display = ""; });
     removeEventListener("keydown", onKey, true); removeEventListener("keyup", onKey, true);
     removeEventListener("pointerup", onUp); removeEventListener("blur", onBlur);
     canvas.removeEventListener("pointerdown", onDown); canvas.removeEventListener("pointermove", onMove);
