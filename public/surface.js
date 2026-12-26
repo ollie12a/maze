@@ -196,9 +196,34 @@ function plant(g, name, x, z, size, turn) {
   o.position.set(x, 0, z); o.scale.setScalar(size); o.rotation.y = turn; g.add(o);
   return true;
 }
+// Buildings from the Medieval Hexagon Pack by Kay Lousberg (KayKit, CC0), in public/models/village
+const HOMES = ["home_A", "home_B"].flatMap(k => ["red", "blue", "green", "yellow"].map(c => k + "_" + c));
+const SPECIALS = ["tavern_red", "church_blue", "blacksmith_blue", "market_red", "windmill_red", "well_red"];
+const PROPS = ["barrel", "crate_A_big", "sack", "wheelbarrow"];
+const villageLoaded = Promise.all([...HOMES, ...SPECIALS, ...PROPS].map(name =>
+  new GLTFLoader().loadAsync("/models/village/" + name + ".glb").then(({ scene }) => {
+    scene.traverse(o => {
+      if (o.isMesh) o.material = new THREE.MeshToonMaterial({ gradientMap: bands, map: o.material.map });
+    });
+    const box3 = new THREE.Box3().setFromObject(scene), size = box3.getSize(new THREE.Vector3());
+    // buildings are sized by their footprint, so each one fits its plot
+    scene.scale.setScalar(PROPS.includes(name) ? 0.8 / size.y : (name === "well_red" ? 2 : 3.7) / Math.max(size.x, size.z));
+    models[name] = new THREE.Group().add(scene);
+  }).catch(err => console.warn("Couldn't load model " + name, err))));
+const pick = (list, i) => list[(rand(i) * list.length) | 0];
+function street(g, seed) { // two plots and some clutter: mostly homes, sometimes something special
+  [-2.4, 2.4].forEach((x, i) => {
+    const name = rand(seed + i + 20) < 0.6 ? pick(HOMES, seed + i) : pick(SPECIALS, seed + i + 40);
+    const turn = (rand(seed + i + 60) < 0.5 ? 0 : Math.PI) + (rand(seed + i + 61) - 0.5) * 0.3;
+    if (!plant(g, name, x, 0, 1, turn)) return;
+    if (name !== "well_red") put(g, box, M.cliff, x, -0.55, 0, 3, 1.3, 2.6); // stone footing for slopes
+  });
+  for (let i = 0; i < 3; i++) plant(g, pick(PROPS, seed + i + 80), [-4.6, 0, 4.6][i], (rand(seed + i) < 0.5 ? -1 : 1) * 1.2, 1, i * 2);
+}
 const TREES = ["CommonTree_1", "CommonTree_3", "CommonTree_5", "Pine_1", "Pine_3", "CommonTree_3", "Pine_3", "TwistedTree_2"];
 function barrier(kind, seed) {
   const g = new THREE.Group();
+  if (kind === "house" && models.home_A_red) { street(g, Math.abs(seed)); return g; }
   if (kind === "trees" && models.Pine_1) {
     for (let i = 0; i < 4; i++) plant(g, TREES[(rand(seed + i) * TREES.length) | 0], -3.75 + i * 2.5, rand(seed + i + 3) * 1.4 - 0.7, 0.75 + rand(seed + i + 5) * 0.45, rand(seed + i) * 40);
     for (let i = 0; i < 3; i++) plant(g, "Bush_Common", -2.5 + i * 2.5, rand(seed + i + 7) * 1.6 - 0.8, 0.8 + rand(seed + i + 8) * 0.6, i * 2);
@@ -376,6 +401,7 @@ export function openSurface(view, audio) {
     staircases = [startRoom, ...d.rooms.filter(r => r.id !== startRoom.id)]; drawWells(); cellKey = "";
   }).catch(() => console.warn("Couldn't list the other staircases."));
   loaded.then(() => { cellKey = ""; });
+  villageLoaded.then(() => { cellKey = ""; });
 
   const ui = document.createElement("div");
   ui.style.cssText = "position:absolute;left:8px;right:8px;top:8px;display:flex;justify-content:space-between;gap:8px;align-items:start;font:600 .9rem system-ui,sans-serif";
@@ -537,10 +563,12 @@ export function openSurface(view, audio) {
     here = [cx, cy];
     if (Math.floor(stride / 1.4) !== was) sound.step();
     sound.update(Object.keys(DIRS).map(d => sideAt(cx, cy, d)).filter(k => k !== "open").concat([[1, 0], [-1, 0], [0, 1], [0, -1]].some(([i, j]) => seaCells.has((cx + i) + "," + (cy + j))) ? ["sea"] : []), t);
+    if (world) for (const sail of world.userData.sails) sail.rotation.z = t * 0.8;
     if (cellKey !== cx + "," + cy) {
       cellKey = cx + "," + cy;
       if (world) scene.remove(world);
       world = buildLand(cx, cy); scene.add(world); drawWells();
+      world.userData.sails = []; world.traverse(o => { if (o.name.includes("fan")) world.userData.sails.push(o); });
       label.textContent = "Surface (" + cx + ", " + cy + ")";
       build.hidden = !!squares[cx + "," + cy]; panel.style.display = "none";
       drawMap(cx, cy, startX, startY);
