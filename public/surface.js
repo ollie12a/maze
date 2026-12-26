@@ -6,7 +6,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 const CELL = 10, HALF = 5, SPEED = 4.5, VIEW = 3;
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
 const SIDE_NAMES = { n: "North", e: "East", s: "South", w: "West" };
-const CHOICES = { open: "Open grass", trees: "Trees", sea: "Sea", cliff: "Cliff", house: "Houses" };
+const CHOICES = { open: "Open grass", trees: "Trees", sea: "Large sea", cliff: "Cliff", house: "Houses" };
 const MAPCOL = { trees: "#1f5c2e", sea: "#1e8fd5", cliff: "#8a8178", house: "#c0503a" };
 let squares = {}, staircases = [];
 const sideAt = (x, y, d) => {
@@ -32,23 +32,65 @@ function swaying(color, amount) {
   m.customProgramCacheKey = () => "sway" + amount;
   return m;
 }
-// rolling ground: the same sum in JavaScript and in the shaders
-const hill = (x, z) => 0.45 * Math.sin(x * 0.13) * Math.cos(z * 0.11) + 0.3 * Math.sin(x * 0.07 + z * 0.19);
-const GLSL = `uniform float time; uniform vec3 hero;
-  float hill(vec2 p) { return 0.45 * sin(p.x * 0.13) * cos(p.y * 0.11) + 0.3 * sin(p.x * 0.07 + p.y * 0.19); }
+// Which squares are under water, as a 64 x 64 map around the player (one dot per square)
+const N = 64, wetData = new Uint8Array(N * N), origin = new THREE.Vector2();
+const seaMap = new THREE.DataTexture(wetData, N, N, THREE.RedFormat);
+seaMap.magFilter = seaMap.minFilter = THREE.LinearFilter;
+let seaCells = new Set();
+function findSea() { // a "sea" side floods 10 x 10 squares beyond it, leaving built squares and staircases dry
+  seaCells = new Set();
+  for (const k in squares) {
+    const [x, y] = k.split(",").map(Number);
+    for (const d in DIRS) {
+      if (squares[k][d] !== "sea") continue;
+      const [dx, dy] = DIRS[d];
+      for (let out = 1; out <= 10; out++) for (let across = -4; across <= 5; across++) {
+        const c = (x + dx * out + dy * across) + "," + (y + dy * out + dx * across);
+        if (!squares[c]) seaCells.add(c);
+      }
+    }
+  }
+  for (const r of staircases) seaCells.delete(r.x + "," + r.y);
+}
+function mapSea(cx, cy) {
+  origin.set(cx - N / 2, cy - N / 2);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) wetData[j * N + i] = seaCells.has((origin.x + i) + "," + (origin.y + j)) ? 255 : 0;
+  seaMap.needsUpdate = true;
+}
+function wetness(x, z) { // 0 is dry land, 1 is open sea, about 0.5 is the water's edge
+  const u = x / CELL - origin.x, v = -z / CELL - origin.y, i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j;
+  const at = (i, j) => (wetData[j * N + i] || 0) / 255;
+  return (at(i, j) * (1 - a) + at(i + 1, j) * a) * (1 - b) + (at(i, j + 1) * (1 - a) + at(i + 1, j + 1) * a) * b;
+}
+// rolling ground that levels out into a beach and drops away under the sea (the shaders do the same sum)
+const ramp = THREE.MathUtils.smoothstep;
+function hill(x, z) {
+  const base = 2.3 * Math.sin(x * 0.055) * Math.cos(z * 0.047) + 1.2 * Math.sin(x * 0.031 + z * 0.083) + 0.3 * Math.sin(x * 0.15) * Math.cos(z * 0.13);
+  const m = wetness(x, z);
+  return THREE.MathUtils.lerp(base, 0.25, ramp(m, 0, 0.42)) - 2.6 * ramp(m, 0.42, 0.85);
+}
+const GLSL = `uniform float time; uniform vec3 hero; uniform sampler2D seaMap; uniform vec2 origin;
+  float wetness(vec2 p) { return texture2D(seaMap, (vec2(p.x, -p.y) / 10.0 - origin + 0.5) / 64.0).r; }
+  float hill(vec2 p) {
+    float base = 2.3 * sin(p.x * 0.055) * cos(p.y * 0.047) + 1.2 * sin(p.x * 0.031 + p.y * 0.083) + 0.3 * sin(p.x * 0.15) * cos(p.y * 0.13);
+    float m = wetness(p);
+    return mix(base, 0.25, smoothstep(0.0, 0.42, m)) - 2.6 * smoothstep(0.42, 0.85, m); }
   float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
     #define H(q) fract(sin(dot(q, vec2(12.9898, 78.233))) * 43758.5453)
     return mix(mix(H(i), H(i + vec2(1, 0)), f.x), mix(H(i + vec2(0, 1)), H(i + vec2(1, 1)), f.x), f.y); }
-  vec3 haze(vec3 c, vec3 p) { return mix(c, vec3(0.81, 0.92, 0.97), smoothstep(30.0, 90.0, distance(p, cameraPosition))); }
+  vec3 haze(vec3 c, vec3 p) { return mix(c, vec3(0.81, 0.92, 0.97), smoothstep(40.0, 105.0, distance(p, cameraPosition))); }
   vec3 meadow(vec2 p) { return mix(vec3(0.33, 0.60, 0.20), vec3(0.62, 0.76, 0.27), smoothstep(0.3, 0.75, noise(p * 0.09))); }`;
 const heroAt = { value: new THREE.Vector3() };
-const shader = (vertex, fragment, extra) => new THREE.ShaderMaterial({ uniforms: { time, hero: heroAt },
+const shader = (vertex, fragment, extra) => new THREE.ShaderMaterial({ uniforms: { time, hero: heroAt, seaMap: { value: seaMap }, origin: { value: origin } },
   vertexShader: GLSL + "varying vec3 p; varying vec2 v; varying float k;" + vertex,
   fragmentShader: GLSL + "varying vec3 p; varying vec2 v; varying float k;" + fragment, ...extra });
 
 const groundMat = shader(`void main() { vec4 w = modelMatrix * vec4(position, 1.0); w.y = hill(w.xz); p = w.xyz;
     gl_Position = projectionMatrix * viewMatrix * w; }`,
-  `void main() { gl_FragColor = vec4(haze(meadow(p.xz) * (0.9 + 0.12 * noise(p.xz * 1.5)), p), 1.0); }`);
+  `void main() { float slope = hill(p.xz + vec2(1.0, 0.6)) - hill(p.xz);
+    vec3 c = meadow(p.xz) * (0.9 + 0.12 * noise(p.xz * 1.5)) * (1.0 - clamp(slope * 0.6, -0.15, 0.2));
+    float sand = smoothstep(0.2, 0.34, wetness(p.xz) + 0.06 * noise(p.xz));
+    gl_FragColor = vec4(haze(mix(c, vec3(0.9, 0.82, 0.57), sand), p), 1.0); }`);
 const ground = new THREE.PlaneGeometry(220, 220, 220, 220).rotateX(-Math.PI / 2);
 
 const grassMat = shader(`void main() { vec4 w = modelMatrix * vec4(position, 1.0);
@@ -58,7 +100,8 @@ const grassMat = shader(`void main() { vec4 w = modelMatrix * vec4(position, 1.0
     vec2 away = w.xz - hero.xz; float near = 1.0 - smoothstep(0.2, 1.3, length(away));
     w.xz += tip * (vec2(bend, bend * 0.5) + normalize(away + 0.001) * near * 0.7);
     w.y += hill(w.xz) - tip * near * 0.35;
-    p = w.xyz; v = uv; k = wave; gl_Position = projectionMatrix * viewMatrix * w; }`,
+    p = w.xyz; v = uv; k = wave; gl_Position = projectionMatrix * viewMatrix * w;
+    if (wetness(w.xz) > 0.22) gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }`,
   `void main() { vec3 base = meadow(p.xz);
     vec3 c = mix(base * 0.82, base * 1.25 + vec3(0.12, 0.1, 0.0), v.y) + v.y * smoothstep(0.5, 0.8, k) * 0.16;
     gl_FragColor = vec4(haze(c, p), 1.0); }`, { side: THREE.DoubleSide });
@@ -81,20 +124,19 @@ function patch(wet) { // grass for one square, leaving a gap beside any water
   return (patches[id] = g);
 }
 
-const water = shader(`void main() { v = uv; vec4 w = modelMatrix * vec4(position, 1.0);
-    w.y += hill(w.xz) + 0.04 * sin(w.x * 1.7 + time * 1.8) + 0.03 * sin(w.z * 2.3 - time * 2.4);
+const water = shader(`void main() { vec4 w = modelMatrix * vec4(position, 1.0);
+    w.y = 0.05 * sin(w.x * 0.6 + time * 1.3) + 0.04 * sin(w.z * 0.9 - time * 1.7);
     p = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
   `void main() {
-    float e = min(v.y, 1.0 - v.y) * 2.0 + 0.18 * (noise(p.xz * 1.3) - 0.5);
-    if (e < 0.02) discard;
-    float ripple = noise(p.xz * 1.8 + time * 0.7) - noise(p.xz * 2.6 - time * 0.9);
-    vec3 c = mix(vec3(0.36, 0.85, 0.79), vec3(0.04, 0.36, 0.60), smoothstep(0.25, 0.85, e));
-    c += ripple * 0.14 + step(0.33, ripple) * 0.45;
-    float foam = step(0.72, sin(e * 26.0 - time * 2.5)) * (1.0 - smoothstep(0.25, 0.5, e));
-    c = mix(c, vec3(0.95, 0.99, 1.0), max(foam, 1.0 - smoothstep(0.2, 0.27, e)));
-    c = mix(vec3(0.87, 0.79, 0.55), c, smoothstep(0.14, 0.18, e));
+    float m = wetness(p.xz) + 0.04 * (noise(p.xz * 0.8 + time * 0.3) - 0.5);
+    if (m < 0.44) discard;
+    float ripple = noise(p.xz * 0.9 + time * 0.6) - noise(p.xz * 1.4 - time * 0.8);
+    vec3 c = mix(vec3(0.36, 0.85, 0.79), vec3(0.03, 0.30, 0.56), smoothstep(0.5, 0.95, m));
+    c += ripple * 0.13 + step(0.36, ripple) * 0.4;
+    float foam = step(0.75, sin(m * 60.0 + time * 2.2)) * (1.0 - smoothstep(0.55, 0.68, m));
+    c = mix(c, vec3(0.95, 0.99, 1.0), max(foam, 1.0 - smoothstep(0.49, 0.53, m)));
     gl_FragColor = vec4(haze(c, p), 1.0); }`);
-const sea = new THREE.PlaneGeometry(CELL, 4.6, 40, 12).rotateX(-Math.PI / 2);
+const sea = new THREE.PlaneGeometry(220, 220, 110, 110).rotateX(-Math.PI / 2);
 
 // sky with drifting clouds, and far blue mountains
 const sky = shader(`void main() { p = position; gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.0); }`,
@@ -166,8 +208,7 @@ function barrier(kind, seed) {
     for (let i = 0; i < 5; i++) plant(g, i % 2 ? "Rock_Medium_1" : "Rock_Medium_2", -4 + i * 2, rand(seed + i) - 0.5, 0.8 + rand(seed + i + 2) * 0.7, rand(seed + i) * 40);
     return g;
   }
-  if (kind === "sea") put(g, sea, water, 0, 0.1, 0, 1, 1, 1);
-  if (kind === "trees") for (let i = 0; i < 5; i++) {
+    if (kind === "trees") for (let i = 0; i < 5; i++) {
     const x = -4 + i * 2, z = rand(seed + i) - 0.5, s = 0.8 + rand(seed + i + 9) * 0.6;
     put(g, trunk, M.bark, x, s, z, s, s * 2, s);
     for (const [dx, dy, r] of [[0, 2.6, 0.95], [-0.6, 2, 0.75], [0.65, 2.15, 0.75], [0.15, 3.25, 0.6], [-0.3, 2.55, 0.7]])
@@ -192,17 +233,19 @@ function barrier(kind, seed) {
 }
 function buildLand(cx, cy) {
   const land = new THREE.Group(), v = new THREE.Vector3();
+  findSea(); mapSea(cx, cy);
   put(land, ground, groundMat, cx * CELL, 0, -cy * CELL, 1, 1, 1).frustumCulled = false;
+  put(land, sea, water, cx * CELL, 0, -cy * CELL, 1, 1, 1).frustumCulled = false;
   for (let x = cx - VIEW; x <= cx + VIEW; x++) for (let y = cy - VIEW; y <= cy + VIEW; y++) {
     const wx = x * CELL, wz = -y * CELL, seed = x * 91 + y * 17;
-    put(land, patch(d => sideAt(x, y, d) === "sea"), grassMat, wx, 0, wz, 1, 1, 1);
-    for (let i = 0; i < 9; i++) {
+    put(land, patch(() => false), grassMat, wx, 0, wz, 1, 1, 1);
+    for (let i = 0; i < 9 && !seaCells.has(x + "," + y); i++) {
       const fx = wx + rand(seed + i) * 5 - 2.5, fz = wz + rand(seed + i + 50) * 5 - 2.5;
       put(land, leaves, i % 3 ? M.petal : M.wall, fx, hill(fx, fz) + 0.5, fz, 0.08, 0.06, 0.08);
     }
     for (const d of ["n", "e"]) {
       const kind = sideAt(x, y, d);
-      if (kind === "open") continue;
+      if (kind === "open" || kind === "sea" || seaCells.has(x + "," + y) || seaCells.has((x + DIRS[d][0]) + "," + (y + DIRS[d][1]))) continue;
       const b = barrier(kind, seed + (d === "n" ? 3 : 7));
       b.position.set(wx + (d === "e" ? HALF : 0), d === "e" ? 0.012 : 0, wz - (d === "n" ? HALF : 0));
       if (d === "e") b.rotation.y = Math.PI / 2;
@@ -222,6 +265,7 @@ function drawMap(cx, cy, sx, sy) {
   add("rect", { x: -84, y: -84, width: 168, height: 168, fill: "#7ed957" });
   for (let x = cx - 4; x <= cx + 4; x++) for (let y = cy - 4; y <= cy + 4; y++) {
     const px = (x - cx) * C, py = (cy - y) * C;
+    if (seaCells.has(x + "," + y)) add("rect", { x: px - 12, y: py - 12, width: 24, height: 24, fill: MAPCOL.sea });
     if (squares[x + "," + y]) add("rect", { x: px - 12, y: py - 12, width: 24, height: 24, fill: "#4fb83a" });
     if (sideAt(x, y, "n") !== "open") add("line", { x1: px - 12, y1: py - 12, x2: px + 12, y2: py - 12, stroke: MAPCOL[sideAt(x, y, "n")], "stroke-width": 5 });
     if (sideAt(x, y, "e") !== "open") add("line", { x1: px + 12, y1: py - 12, x2: px + 12, y2: py + 12, stroke: MAPCOL[sideAt(x, y, "e")], "stroke-width": 5 });
@@ -439,7 +483,7 @@ export function openSurface(view, audio) {
   function resolve() {
     const cx = Math.round(pos.x / CELL), cy = Math.round(-pos.z / CELL), R = 1.6;
     for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) for (const d of ["n", "e"]) {
-      if (sideAt(x, y, d) === "open") continue;
+      if (["open", "sea"].includes(sideAt(x, y, d))) continue;
       const nx = d === "n" ? Math.max(x * CELL - HALF, Math.min(x * CELL + HALF, pos.x)) : x * CELL + HALF;
       const nz = d === "e" ? Math.max(-y * CELL - HALF, Math.min(-y * CELL + HALF, pos.z)) : -y * CELL - HALF;
       const dx = pos.x - nx, dz = pos.z - nz, dist = Math.hypot(dx, dz);
@@ -458,7 +502,12 @@ export function openSurface(view, audio) {
     }
     const len = Math.hypot(mx, mz), before = { ...pos };
     if (len) {
-      pos.x += mx / len * SPEED * dt; pos.z += mz / len * SPEED * dt;
+      for (const [axis, amount] of [["x", mx], ["z", mz]]) {
+        const was = wetness(pos.x, pos.z);
+        pos[axis] += amount / len * SPEED * dt;
+        const now = wetness(pos.x, pos.z);
+        if (now > 0.47 && now > was) pos[axis] -= amount / len * SPEED * dt;
+      }
       resolve();
       const turn = Math.atan2(mx, mz) - facing;
       facing += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(1, dt * 14);
@@ -468,11 +517,11 @@ export function openSurface(view, audio) {
     const cx = Math.round(pos.x / CELL), cy = Math.round(-pos.z / CELL);
     here = [cx, cy];
     if (Math.floor(stride / 1.4) !== was) sound.step();
-    sound.update(Object.keys(DIRS).map(d => sideAt(cx, cy, d)).filter(k => k !== "open"), t);
+    sound.update(Object.keys(DIRS).map(d => sideAt(cx, cy, d)).filter(k => k !== "open").concat([[1, 0], [-1, 0], [0, 1], [0, -1]].some(([i, j]) => seaCells.has((cx + i) + "," + (cy + j))) ? ["sea"] : []), t);
     if (cellKey !== cx + "," + cy) {
       cellKey = cx + "," + cy;
       if (world) scene.remove(world);
-      world = buildLand(cx, cy); scene.add(world);
+      world = buildLand(cx, cy); scene.add(world); drawWells();
       label.textContent = "Surface (" + cx + ", " + cy + ")";
       build.hidden = !!squares[cx + "," + cy]; panel.style.display = "none";
       drawMap(cx, cy, startX, startY);
@@ -490,7 +539,7 @@ export function openSurface(view, audio) {
     camera.aspect = (view.container.clientWidth || 4) / (view.container.clientHeight || 3); camera.updateProjectionMatrix();
     // low enough to see the horizon; rises when something stands between you and the camera
     lift += ((sideAt(cx, cy, "s") === "open" ? 0 : 1) - lift) * Math.min(1, dt * 2);
-    camera.position.set(pos.x, y + 5 + lift * 4.5, pos.z + 11.5); camera.lookAt(pos.x, y + 1.6, pos.z - 3);
+    camera.position.set(pos.x, Math.max(y + 5 + lift * 4.5, hill(pos.x, pos.z + 11.5) + 2.5), pos.z + 11.5); camera.lookAt(pos.x, y + 1.6, pos.z - 3);
     far.position.set(pos.x, 0, pos.z);
     view.renderer.render(scene, camera);
     if (armed && best < 1.5) {
