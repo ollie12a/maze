@@ -3,6 +3,8 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
+import { openSky, skySound } from "/sky.js";
+
 const CELL = 10, HALF = 5, SPEED = 4.5, VIEW = 3;
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
 const SIDE_NAMES = { n: "North", e: "East", s: "South", w: "West" };
@@ -363,12 +365,12 @@ function makeSound(prefs) {
 }
 
 // ---- walking about ---------------------------------------------------------------
-export function openSurface(view, audio) {
+export function openSurface(view, audio, at) { // at: where a parachute lands you
   // in a corridor, come up at the square that has the staircase (same rule as server.js)
   const cells = view.data.cells || [view.data];
   const upright = cells.length > 1 && cells[0].x === cells[1].x;
   const home = cells[upright ? cells.length - 1 : (cells.length - 1) >> 1];
-  const startX = home.x, startY = home.y, music = audio ? audio.playing : "none";
+  const startX = home.x, startY = home.y, music = at ? at.music : audio ? audio.playing : "none";
   if (audio) audio.setMusic("none");
   const sound = makeSound(audio ? audio.prefs : { sfx: true });
   view.surfaceUI.style.display = "none";
@@ -431,7 +433,33 @@ export function openSurface(view, audio) {
   // hide the text about the dungeon room you left
   const dungeonText = ["name", "desc", "hint", "compass", "meta"].map(id => document.getElementById(id));
   dungeonText.forEach(el => { el.style.display = "none"; });
-  let here = [startX, startY];
+  let here = at ? [at.x, at.y] : [startX, startY];
+  // springs bounce you up to the clouds
+  const springs = new THREE.Group(); scene.add(springs);
+  const coil = new THREE.TorusGeometry(0.8, 0.12, 8, 24).rotateX(Math.PI / 2);
+  let springList = {}, bounce = -1, springReady = false;
+  function drawSprings() {
+    springs.clear();
+    for (const k in springList) {
+      const [x, y] = k.split(",").map(Number), wx = x * CELL, wz = -y * CELL, h = hill(wx, wz);
+      for (let i = 0; i < 4; i++) put(springs, coil, M.iron, wx, h + 0.15 + i * 0.25, wz, 1, 1, 1);
+      put(springs, disc, M.roof, wx, h + 1.15, wz, 0.9, 1.5, 0.9);
+    }
+  }
+  const addSpring = document.createElement("button");
+  addSpring.type = "button"; addSpring.textContent = "Build a spring"; addSpring.style.cssText = buttonStyle; ui.append(addSpring);
+  addSpring.onclick = async () => {
+    addSpring.blur();
+    const [x, y] = here;
+    if (seaCells.has(x + "," + y) || staircases.some(r => r.x === x && r.y === y)) return void (label.textContent = "A spring can't go here.");
+    try {
+      const res = await fetch("/api/sky", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "spring", x, y }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      springList = data.springs; springReady = false; drawSprings();
+    } catch (e) { label.textContent = e.message || "Couldn't save."; }
+  };
+  const gotSprings = fetch("/api/sky").then(r => r.json()).then(d => { springList = d.springs || {}; cellKey = ""; }).catch(() => {});
   build.onclick = () => {
     panel.style.display = panel.style.display === "flex" ? "none" : "flex";
     msg.textContent = "";
@@ -460,7 +488,7 @@ export function openSurface(view, audio) {
   const gotSquares = fetch("/api/surface").then(r => r.json()).then(d => { squares = d.squares || {}; cellKey = ""; })
     .catch(() => { label.textContent = "Couldn't load buildings"; });
 
-  const pos = { x: startX * CELL, z: -startY * CELL + 2 }, held = new Set(), canvas = view.renderer.domElement;
+  const pos = { x: (at ? at.x : startX) * CELL, z: -(at ? at.y : startY) * CELL + (at ? 3 : 2) }, held = new Set(), canvas = view.renderer.domElement;
   const KEYS = { arrowup: "n", w: "n", arrowdown: "s", s: "s", arrowleft: "w", a: "w", arrowright: "e", d: "e" };
   const ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   let target = null, pointing = false, world = null, cellKey = "", last = performance.now(), t = 0, stride = 0, armed = false, finished = false, wanted = null, pressed = null;
@@ -566,7 +594,7 @@ export function openSurface(view, audio) {
   track.style.cssText = "width:min(70%,20rem);height:.9rem;border:2px solid #e0a043;border-radius:2px;overflow:hidden";
   fill.style.cssText = "width:0;height:100%;background:#e0a043;transition:width .2s";
   track.append(fill); loading.append("Climbing to the surface\u2026", track); view.container.append(loading);
-  const counted = [tracked(gotSquares), tracked(gotStairs)];
+  const counted = [tracked(gotSquares), tracked(gotStairs), tracked(gotSprings)];
   const tick = setInterval(() => { fill.style.width = 100 * progress.done / progress.total + "%"; }, 100);
   Promise.race([Promise.all([...counted, loaded, villageLoaded]), new Promise(done => setTimeout(done, 8000))])
     .then(() => {
@@ -604,7 +632,7 @@ export function openSurface(view, audio) {
     if (cellKey !== cx + "," + cy) {
       cellKey = cx + "," + cy;
       if (world) scene.remove(world);
-      world = buildLand(cx, cy); scene.add(world); drawWells();
+      world = buildLand(cx, cy); scene.add(world); drawWells(); drawSprings();
       world.userData.sails = []; world.traverse(o => { if (o.name.includes("fan")) world.userData.sails.push(o); });
       label.textContent = "Surface (" + cx + ", " + cy + ")";
       build.hidden = !!squares[cx + "," + cy]; panel.style.display = "none";
@@ -616,6 +644,26 @@ export function openSurface(view, audio) {
     hero.rotation.set(0, facing, 0);
     hero.position.set(pos.x, y + (walked > 0.001 ? Math.abs(Math.sin(stride * 2.2)) * 0.08 : 0), pos.z);
     heroAt.value.copy(hero.position);
+    // step on a spring: squash, then shoot up into the sky
+    const sx = cx * CELL, sz = -cy * CELL, onSpring = springList[cx + "," + cy] && Math.hypot(pos.x - sx, pos.z - sz) < 1;
+    if (!onSpring) springReady = true;
+    else if (springReady && bounce < 0) {
+      bounce = 0; springReady = false;
+      const boing = skySound(audio ? audio.prefs : { sfx: true });
+      boing.note(120, 700, 0.5, 0.35); boing.note(200, 1400, 0.9, 0.15, 0.2);
+    }
+    if (bounce >= 0) {
+      bounce += dt; target = null; held.clear(); pos.x = sx; pos.z = sz;
+      hero.position.y = y + (bounce < 0.25 ? 1.2 - bounce * 3 : (bounce - 0.25) ** 2 * 40);
+      if (bounce > 1.3) {
+        cleanup(); savedMap.setAttribute("viewBox", oldBox); savedMap.replaceChildren(...oldNodes);
+        dungeonText.forEach(el => { el.style.display = "none"; });
+        const show = () => dungeonText.forEach(el => { el.style.display = ""; });
+        const gone = setInterval(() => { if (view.mode !== "surface") { clearInterval(gone); show(); } }, 200);
+        openSky(view, audio, { x: cx, y: cy }, spot => { clearInterval(gone); show(); openSurface(view, audio, { ...spot, music }); });
+        return;
+      }
+    }
     // walk into any stairwell to go down it
     let near = null, best = Infinity;
     for (const r of staircases) { const d = Math.hypot(pos.x - r.x * CELL, pos.z + r.y * CELL); if (d < best) { best = d; near = r; } }
