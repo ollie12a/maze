@@ -77,6 +77,30 @@
     if (!res.ok) { msg.textContent = data.error || "Couldn't save."; return; }
     squares = data.squares; draw(); edit();
   }
+  // which shore squares' sea sides flood this square
+  function seaSources(x, y) {
+    if (!seaCells().has(x + "," + y)) return [];
+    const found = [];
+    for (const k in squares) {
+      const [sx, sy] = k.split(",").map(Number);
+      for (const d in DIRS) {
+        const [dx, dy] = DIRS[d], out = (x - sx) * dx + (y - sy) * dy, across = (x - sx) * dy + (y - sy) * dx;
+        if (squares[k][d] === "sea" && out >= 1 && out <= 10 && across >= -4 && across <= 5) found.push({ x: sx, y: sy, d });
+      }
+    }
+    return found;
+  }
+  async function drain(sources) {
+    msg.textContent = "";
+    for (const { x, y, d } of sources) {
+      const sides = Object.fromEntries(Object.keys(DIRS).map(s => [s, sideAt(x, y, s)]));
+      sides[d] = "open";
+      const { res, data } = await call("PUT", "/api/admin/surface", { x, y, sides });
+      if (!res.ok) { msg.textContent = data.error || "Couldn't drain the sea."; break; }
+      squares = data.squares;
+    }
+    draw(); edit();
+  }
   function edit() {
     const [x, y] = chosen, picks = {};
     const grid = el("div", { className: "styles" });
@@ -91,6 +115,13 @@
       onclick: () => { if (confirm("Remove everything on all four sides of this square?")) save("DELETE"); } });
     editor.hidden = false;
     editor.replaceChildren(el("h3", { textContent: `Square (${x}, ${y})` }), grid, el("div", { className: "row" }, ok, reset));
+    const sources = seaSources(x, y);
+    if (sources.length) { // a sea square has nothing of its own: offer to remove the sea that covers it
+      const from = sources.map(s => `the ${NAMES[s.d].toLowerCase()} side of (${s.x}, ${s.y})`).join(" and ");
+      editor.replaceChildren(el("h3", { textContent: `Square (${x}, ${y}): sea` }),
+        el("p", { textContent: `This water comes from ${from}. Draining removes the whole of that sea, not just this square.` }),
+        el("div", { className: "row" }, el("button", { type: "button", className: "danger", textContent: "Drain this sea", onclick: () => drain(sources) })));
+    }
   }
 
   async function load() {
