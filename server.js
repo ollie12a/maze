@@ -364,7 +364,7 @@ function requireAdmin(req, res, next) {
 app.get("/api/admin/rooms", requireAdmin, (_req, res) => {
   const rooms = Object.values(db.rooms).sort((a, b) => b.createdAt - a.createdAt).map(r => ({
     id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, style: cleanStyle(r.style),
-    createdAt: r.createdAt, isStart: r.id === db.start
+    createdAt: r.createdAt, isStart: r.id === db.start, exits: r.exits
   }));
   res.json({ rooms, growthPoints: growthPoints(), options: styleOptions(), maxDecor: MAX_DECOR, limits: LIMITS, storage: store.kind });
 });
