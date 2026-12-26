@@ -18,16 +18,45 @@ module.exports = function (app, requireAdmin) {
   })();
   ready.catch(e => console.error("Surface storage failed:", e.message));
 
-  // Every built square must still have a way out to unbuilt land.
-  function noneTrapped(all) {
-    const next = (k, d) => { const [x, y] = k.split(",").map(Number); return (x + DIRS[d][0]) + "," + (y + DIRS[d][1]); };
-    const free = Object.keys(all).filter(k => Object.keys(DIRS).some(d => all[k][d] === "open" && !all[next(k, d)]));
-    const seen = new Set(free);
-    for (const k of free) for (const d in DIRS) {
-      const n = next(k, d);
-      if (all[k][d] === "open" && all[n] && !seen.has(n)) { seen.add(n); free.push(n); }
+  // The squares under water: the same flooding rule as the game.
+  function seaCells(all) {
+    const wet = new Set();
+    for (const k in all) {
+      const [x, y] = k.split(",").map(Number);
+      for (const [d, [dx, dy]] of Object.entries(DIRS)) {
+        if (all[k][d] !== "sea") continue;
+        for (let out = 1; out <= 10; out++) for (let across = -4; across <= 5; across++) {
+          const c = (x + dx * out + dy * across) + "," + (y + dy * out + dx * across);
+          if (!all[c]) wet.add(c);
+        }
+      }
     }
-    return seen.size === Object.keys(all).length;
+    return wet;
+  }
+  // Can you walk a long way from this square? Reaching 500 squares means you're out in open country.
+  function canRoam(all, wet, from) {
+    const seen = new Set([from]), todo = [from];
+    for (let i = 0; i < todo.length; i++) {
+      const [x, y] = todo[i].split(",").map(Number);
+      for (const [d, [dx, dy, back]] of Object.entries(DIRS)) {
+        const n = (x + dx) + "," + (y + dy);
+        const side = (all[todo[i]] || {})[d] || (all[n] || {})[back] || "open";
+        if (seen.has(n) || wet.has(n) || (side !== "open" && side !== "sea")) continue;
+        seen.add(n); todo.push(n);
+        if (seen.size >= 500) return true;
+      }
+    }
+    return false;
+  }
+  // Would this build shut anyone in, on this square or around whatever it changes?
+  function trapsSomeone(before, after, pos) {
+    const wetBefore = seaCells(before), wetAfter = seaCells(after);
+    const check = new Set([pos]);
+    for (const k of [pos, ...[...wetAfter].filter(c => !wetBefore.has(c))]) {
+      const [x, y] = k.split(",").map(Number);
+      for (const [dx, dy] of Object.values(DIRS)) check.add((x + dx) + "," + (y + dy));
+    }
+    return [...check].some(k => !wetAfter.has(k) && !wetBefore.has(k) && canRoam(before, wetBefore, k) && !canRoam(after, wetAfter, k));
   }
 
   app.get("/api/surface", async (_req, res) => {
@@ -78,7 +107,7 @@ module.exports = function (app, requireAdmin) {
         for (let out = 1; out <= 10; out++) for (let across = -4; across <= 5; across++)
           if (squares[(x + dx * out + dy * across) + "," + (y + dy * out + dx * across)]) return fail("A sea there would flood something already built. Choose another side.");
       }
-      if (!noneTrapped({ ...squares, [pos]: clean })) return fail("That would wall someone in. Leave more sides open.");
+      if (trapsSomeone(squares, { ...squares, [pos]: clean }, pos)) return fail("That would shut someone in. Leave another side open onto land.");
       const recent = (builds.get(req.ip) || []).filter(t => Date.now() - t < 3600e3);
       if (recent.length >= 20) return res.status(429).json({ error: "You've built a lot this hour. Try again later." });
       if (pool) await pool.query("INSERT INTO surface VALUES ($1, $2)", [pos, JSON.stringify(clean)]);
