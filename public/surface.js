@@ -535,6 +535,23 @@ export function openSurface(view, audio) {
       if (dist > 0.001 && dist < R) { pos.x = nx + dx / dist * R; pos.z = nz + dz / dist * R; }
     }
   }
+  // Dry land only. The one exception is the tiny gap where two land squares touch at their corners.
+  const flooded = (x, y) => seaCells.has(x + "," + y);
+  const squareAt = p => [Math.round(p.x / CELL), Math.round(-p.z / CELL)];
+  function dry(p) {
+    const [x, y] = squareAt(p);
+    if (!flooded(x, y)) return true;
+    const lx = p.x - x * CELL, lz = p.z + y * CELL;
+    return HALF - Math.abs(lx) < 1 && HALF - Math.abs(lz) < 1 && !flooded(x + Math.sign(lx), y) && !flooded(x, y - Math.sign(lz));
+  }
+  // No step may go into the sea, or across a side that has trees, a cliff or houses on it.
+  function allowed(from, to) {
+    if (!dry(to) && dry(from)) return false; // if a new sea has caught you, you can still walk out
+    const [x, y] = squareAt(from), [tx, ty] = squareAt(to);
+    if (flooded(x, y) || flooded(tx, ty)) return true;
+    const crossed = [tx > x && "e", tx < x && "w", ty > y && "n", ty < y && "s"].filter(Boolean);
+    return crossed.every(d => ["open", "sea"].includes(sideAt(x, y, d)));
+  }
   let facing = 0;
   view.fadeIn();
 
@@ -548,12 +565,13 @@ export function openSurface(view, audio) {
     const len = Math.hypot(mx, mz), before = { ...pos };
     if (len) {
       for (const [axis, amount] of [["x", mx], ["z", mz]]) {
-        const was = wetness(pos.x, pos.z);
+        const from = { ...pos };
         pos[axis] += amount / len * SPEED * dt;
-        const now = wetness(pos.x, pos.z);
-        if (now > 0.53 && now > was) pos[axis] -= amount / len * SPEED * dt;
+        if (!allowed(from, pos)) pos[axis] = from[axis];
       }
-      resolve();
+      const settled = { ...pos };
+      resolve(); // then keep clear of the trees, rocks and walls themselves
+      if (!allowed(settled, pos)) Object.assign(pos, settled);
       const turn = Math.atan2(mx, mz) - facing;
       facing += Math.atan2(Math.sin(turn), Math.cos(turn)) * Math.min(1, dt * 14);
     }
