@@ -1,13 +1,14 @@
 // The surface world: a sunny meadow that visitors build on with trees, sea, cliffs and houses.
 // Surface square (x, y) sits directly above dungeon room (x, y). Saved by surface-server.js.
 import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 const CELL = 10, HALF = 5, SPEED = 4.5, VIEW = 3;
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
 const SIDE_NAMES = { n: "North", e: "East", s: "South", w: "West" };
 const CHOICES = { open: "Open grass", trees: "Trees", sea: "Sea", cliff: "Cliff", house: "Houses" };
 const MAPCOL = { trees: "#1f5c2e", sea: "#1e8fd5", cliff: "#8a8178", house: "#c0503a" };
-let squares = {};
+let squares = {}, staircases = [];
 const sideAt = (x, y, d) => {
   const [dx, dy, back] = DIRS[d];
   return (squares[x + "," + y] || {})[d] || (squares[(x + dx) + "," + (y + dy)] || {})[back] || "open";
@@ -131,8 +132,40 @@ function put(parent, geo, m, x, y, z, sx, sy, sz) {
   o.position.set(x, y, z); o.scale.set(sx, sy, sz); parent.add(o);
   return o;
 }
+// 3D models from the Stylized Nature MegaKit by Quaternius (CC0), in public/models/nature
+const models = {};
+const HEIGHTS = { CommonTree_1: 5.5, CommonTree_3: 4.6, CommonTree_5: 5, Pine_1: 6, Pine_3: 5.2, TwistedTree_2: 5, Bush_Common: 1.1, Rock_Medium_1: 2.4, Rock_Medium_2: 2 };
+const loaded = Promise.all(Object.entries(HEIGHTS).map(([name, height]) =>
+  new GLTFLoader().loadAsync("/models/nature/" + name + ".glb").then(({ scene }) => {
+    scene.traverse(o => {
+      if (!o.isMesh) return;
+      const old = o.material, leafy = old.name.startsWith("Leaves");
+      const m = leafy ? swaying(0xffffff, 0.012) : new THREE.MeshToonMaterial({ gradientMap: bands });
+      m.color.copy(old.color); m.map = old.map; m.alphaTest = old.alphaTest; m.side = old.side;
+      o.material = m;
+    });
+    const box3 = new THREE.Box3().setFromObject(scene), k = height / (box3.max.y - box3.min.y);
+    scene.scale.setScalar(k); scene.position.y = -box3.min.y * k;
+    models[name] = new THREE.Group().add(scene);
+  }).catch(err => console.warn("Couldn't load model " + name, err))));
+function plant(g, name, x, z, size, turn) {
+  if (!models[name]) return false;
+  const o = models[name].clone();
+  o.position.set(x, 0, z); o.scale.setScalar(size); o.rotation.y = turn; g.add(o);
+  return true;
+}
+const TREES = ["CommonTree_1", "CommonTree_3", "CommonTree_5", "Pine_1", "Pine_3", "CommonTree_3", "Pine_3", "TwistedTree_2"];
 function barrier(kind, seed) {
   const g = new THREE.Group();
+  if (kind === "trees" && models.Pine_1) {
+    for (let i = 0; i < 4; i++) plant(g, TREES[(rand(seed + i) * TREES.length) | 0], -3.75 + i * 2.5, rand(seed + i + 3) * 1.4 - 0.7, 0.75 + rand(seed + i + 5) * 0.45, rand(seed + i) * 40);
+    for (let i = 0; i < 3; i++) plant(g, "Bush_Common", -2.5 + i * 2.5, rand(seed + i + 7) * 1.6 - 0.8, 0.8 + rand(seed + i + 8) * 0.6, i * 2);
+    return g;
+  }
+  if (kind === "cliff" && models.Rock_Medium_1) {
+    for (let i = 0; i < 5; i++) plant(g, i % 2 ? "Rock_Medium_1" : "Rock_Medium_2", -4 + i * 2, rand(seed + i) - 0.5, 0.8 + rand(seed + i + 2) * 0.7, rand(seed + i) * 40);
+    return g;
+  }
   if (kind === "sea") put(g, sea, water, 0, 0.1, 0, 1, 1, 1);
   if (kind === "trees") for (let i = 0; i < 5; i++) {
     const x = -4 + i * 2, z = rand(seed + i) - 0.5, s = 0.8 + rand(seed + i + 9) * 0.6;
@@ -193,7 +226,7 @@ function drawMap(cx, cy, sx, sy) {
     if (sideAt(x, y, "n") !== "open") add("line", { x1: px - 12, y1: py - 12, x2: px + 12, y2: py - 12, stroke: MAPCOL[sideAt(x, y, "n")], "stroke-width": 5 });
     if (sideAt(x, y, "e") !== "open") add("line", { x1: px + 12, y1: py - 12, x2: px + 12, y2: py + 12, stroke: MAPCOL[sideAt(x, y, "e")], "stroke-width": 5 });
   }
-  add("rect", { x: (sx - cx) * C - 4, y: (cy - sy) * C - 4, width: 8, height: 8, fill: "#333", stroke: "#f0c040" });
+  for (const r of staircases) add("rect", { x: (r.x - cx) * C - 4, y: (cy - r.y) * C - 4, width: 8, height: 8, fill: "#333", stroke: "#f0c040", "stroke-width": 2 });
   add("circle", { cx: 0, cy: 0, r: 5, fill: "#fff", stroke: "#b8730c", "stroke-width": 3 });
   map.replaceChildren(...out);
 }
@@ -267,10 +300,28 @@ export function openSurface(view, audio) {
   let lift = 0;
   const hero = view.hero.root.clone(); hero.visible = true; hero.rotation.set(0, 0, 0); scene.add(hero);
   const [legL, legR, armL, armR] = hero.children[0].children.slice(-4);
-  // the hatch you came out of
-  const sx = startX * CELL, sz = -startY * CELL;
-  put(scene, trunk, M.iron, sx, hill(sx, sz) + 0.12, sz, 4.5, 0.1, 4.5);
-  put(scene, box, M.gold, sx, hill(sx, sz) + 0.22, sz, 0.5, 0.1, 0.5);
+  // every staircase in the dungeon comes up as a stone stairwell
+  const wells = new THREE.Group(); scene.add(wells);
+  const ringShape = new THREE.TorusGeometry(1.2, 0.22, 6, 14).rotateX(Math.PI / 2), disc = new THREE.CylinderGeometry(1.15, 1.15, 0.1, 20);
+  const dark = new THREE.MeshBasicMaterial({ color: 0x15110d });
+  function drawWells() {
+    wells.clear();
+    for (const r of staircases) {
+      const g = new THREE.Group(), x = r.x * CELL, z = -r.y * CELL; g.position.set(x, hill(x, z), z); g.userData.room = r; wells.add(g);
+      put(g, disc, dark, 0, 0.55, 0, 1, 1, 1);
+      put(g, ringShape, M.cliff, 0, 0.55, 0, 1, 1.6, 1);
+      for (let i = 0; i < 4; i++) put(g, box, M.cliff2, -0.6 + i * 0.3, 0.75 - i * 0.04, -0.2 - i * 0.12, 0.32, 0.06, 0.9);
+      for (const side of [-1.2, 1.2]) put(g, box, M.bark, side, 1.2, 0, 0.18, 2.4, 0.18);
+      put(g, box, M.roof, 0, 2.45, 0, 2.8, 0.2, 0.35);
+      put(g, leaves, M.gold, 0, 2.15, 0, 0.18, 0.22, 0.18);
+    }
+  }
+  const startRoom = { id: view.data.id, x: startX, y: startY };
+  staircases = [startRoom]; drawWells();
+  fetch("/api/staircases").then(r => r.json()).then(d => {
+    staircases = [startRoom, ...d.rooms.filter(r => r.id !== startRoom.id)]; drawWells(); cellKey = "";
+  }).catch(() => console.warn("Couldn't list the other staircases."));
+  loaded.then(() => { cellKey = ""; });
 
   const ui = document.createElement("div");
   ui.style.cssText = "position:absolute;left:8px;right:8px;top:8px;display:flex;justify-content:space-between;gap:8px;align-items:start;font:600 .9rem system-ui,sans-serif";
@@ -319,7 +370,7 @@ export function openSurface(view, audio) {
   fetch("/api/surface").then(r => r.json()).then(d => { squares = d.squares || {}; cellKey = ""; })
     .catch(() => { label.textContent = "Couldn't load buildings"; });
 
-  const pos = { x: sx, z: sz + 2 }, held = new Set(), canvas = view.renderer.domElement;
+  const pos = { x: startX * CELL, z: -startY * CELL + 2 }, held = new Set(), canvas = view.renderer.domElement;
   const KEYS = { arrowup: "n", w: "n", arrowdown: "s", s: "s", arrowleft: "w", a: "w", arrowright: "e", d: "e" };
   const ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   let target = null, pointing = false, world = null, cellKey = "", last = performance.now(), t = 0, stride = 0, armed = false, finished = false;
@@ -337,7 +388,10 @@ export function openSurface(view, audio) {
     const r = canvas.getBoundingClientRect(), p = new THREE.Vector3();
     ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), camera);
     floor.constant = -hill(pos.x, pos.z);
-    if (ray.ray.intersectPlane(floor, p)) target = { x: p.x, z: p.z };
+    // clicking a stairwell walks you to it
+    const hit = ray.intersectObjects(wells.children, true)[0];
+    if (hit) { let g = hit.object; while (g.parent !== wells) g = g.parent; target = { x: g.position.x, z: g.position.z }; }
+    else if (ray.ray.intersectPlane(floor, p)) target = { x: p.x, z: p.z };
   };
   const onDown = e => { pointing = true; ac && ac.resume(); aim(e); };
   const onMove = e => { if (pointing) aim(e); };
@@ -364,6 +418,20 @@ export function openSurface(view, audio) {
     if (audio) audio.setMusic(music);
   }
   down.onclick = leave;
+  // go down a different staircase: change to its room, then play the climb down
+  function descend(id) {
+    finished || view.fadeOut().then(() => {
+      if (finished) return;
+      cleanup(); view.setActive(true);
+      location.hash = id; // the page loads that room
+      let tries = 0;
+      const wait = setInterval(() => {
+        if (++tries > 100) return clearInterval(wait);
+        if (!view.data || view.data.id !== id || view.mode !== "free") return;
+        clearInterval(wait); view.stairT = 1; view.path = []; view.mode = "descend";
+      }, 50);
+    });
+  }
   // if the page changes room some other way (map, Back button), tidy up
   const watch = setInterval(() => { if (view.mode !== "surface") cleanup(); }, 200);
 
@@ -415,15 +483,19 @@ export function openSurface(view, audio) {
     hero.rotation.set(0, facing, 0);
     hero.position.set(pos.x, y + (walked > 0.001 ? Math.abs(Math.sin(stride * 2.2)) * 0.08 : 0), pos.z);
     heroAt.value.copy(hero.position);
-    // walk back onto the hatch to go down
-    const fromHatch = Math.hypot(pos.x - sx, pos.z - sz);
-    if (fromHatch > 2) armed = true;
+    // walk into any stairwell to go down it
+    let near = null, best = Infinity;
+    for (const r of staircases) { const d = Math.hypot(pos.x - r.x * CELL, pos.z + r.y * CELL); if (d < best) { best = d; near = r; } }
+    if (best > 1.9) armed = true;
     camera.aspect = (view.container.clientWidth || 4) / (view.container.clientHeight || 3); camera.updateProjectionMatrix();
     // low enough to see the horizon; rises when something stands between you and the camera
     lift += ((sideAt(cx, cy, "s") === "open" ? 0 : 1) - lift) * Math.min(1, dt * 2);
     camera.position.set(pos.x, y + 5 + lift * 4.5, pos.z + 11.5); camera.lookAt(pos.x, y + 1.6, pos.z - 3);
     far.position.set(pos.x, 0, pos.z);
     view.renderer.render(scene, camera);
-    if (armed && fromHatch < 0.7) leave();
+    if (armed && best < 1.5) {
+      armed = false; target = null;
+      if (near.id === startRoom.id) leave(); else descend(near.id);
+    }
   });
 }
