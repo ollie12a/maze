@@ -409,15 +409,13 @@ export function openSurface(view, audio) {
 
   const ui = document.createElement("div");
   ui.style.cssText = "position:absolute;left:8px;right:8px;top:8px;display:flex;justify-content:space-between;gap:8px;align-items:start;font:600 .9rem system-ui,sans-serif";
-  const label = document.createElement("span"), down = document.createElement("button");
+  const label = document.createElement("span"), buttonStyle = "background:#fff;color:#17324a;border:2px solid #17324a;border-radius:2px;padding:.35rem .7rem;font:inherit;cursor:pointer";
   label.style.cssText = "background:#17324a;color:#fff;padding:.35rem .7rem;border-radius:2px";
-  down.type = "button"; down.textContent = "Climb back down";
-  down.style.cssText = "background:#fff;color:#17324a;border:2px solid #17324a;border-radius:2px;padding:.35rem .7rem;font:inherit;cursor:pointer";
-  ui.append(label, down); view.container.append(ui);
+  ui.append(label); view.container.append(ui);
   // building panel
   const build = document.createElement("button"), panel = document.createElement("div"), msg = document.createElement("div");
-  build.type = "button"; build.textContent = "Build here"; build.style.cssText = down.style.cssText;
-  ui.insertBefore(build, down);
+  build.type = "button"; build.textContent = "Build here"; build.style.cssText = buttonStyle;
+  ui.append(build);
   panel.style.cssText = "position:absolute;left:8px;bottom:8px;max-width:95%;display:none;flex-wrap:wrap;gap:.5rem;align-items:end;padding:.6rem;background:#fff;color:#17324a;border:2px solid #17324a;font:600 .85rem system-ui,sans-serif";
   const picks = {};
   for (const d in DIRS) {
@@ -425,7 +423,7 @@ export function openSurface(view, audio) {
     for (const k in CHOICES) s.add(new Option(CHOICES[k], k));
     l.append(SIDE_NAMES[d] + " ", s); panel.append(l); picks[d] = s;
   }
-  const save = document.createElement("button"); save.type = "button"; save.textContent = "Save"; save.style.cssText = down.style.cssText;
+  const save = document.createElement("button"); save.type = "button"; save.textContent = "Save"; save.style.cssText = buttonStyle;
   panel.append(save, msg); view.container.append(panel);
   const savedMap = document.getElementById("map"), oldNodes = [...savedMap.childNodes], oldBox = savedMap.getAttribute("viewBox");
   const title = document.getElementById("mapTitle"), legend = document.querySelector(".mapwrap > .legend");
@@ -465,16 +463,16 @@ export function openSurface(view, audio) {
   const pos = { x: startX * CELL, z: -startY * CELL + 2 }, held = new Set(), canvas = view.renderer.domElement;
   const KEYS = { arrowup: "n", w: "n", arrowdown: "s", s: "s", arrowleft: "w", a: "w", arrowright: "e", d: "e" };
   const ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  let target = null, pointing = false, world = null, cellKey = "", last = performance.now(), t = 0, stride = 0, armed = false, finished = false;
+  let target = null, pointing = false, world = null, cellKey = "", last = performance.now(), t = 0, stride = 0, armed = false, finished = false, wanted = null, pressed = null;
 
   const onKey = e => {
     const k = KEYS[e.key.toLowerCase()];
     if (e.target.tagName === "SELECT") return e.stopImmediatePropagation();
-    if (e.key === "Escape") { e.stopImmediatePropagation(); return leave(); }
+    if (e.key === "Escape") return e.stopImmediatePropagation();
     if (!k || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault(); e.stopImmediatePropagation(); // stops the dungeon view treating this as "go down"
     ac && ac.resume();
-    if (e.type === "keydown") { held.add(k); target = null; } else held.delete(k);
+    if (e.type === "keydown") { held.add(k); target = null; wanted = null; } else held.delete(k);
   };
   const aim = e => {
     const r = canvas.getBoundingClientRect(), p = new THREE.Vector3();
@@ -482,11 +480,16 @@ export function openSurface(view, audio) {
     floor.constant = -hill(pos.x, pos.z);
     // clicking a stairwell walks you to it
     const hit = ray.intersectObjects(wells.children, true)[0];
-    if (hit) { let g = hit.object; while (g.parent !== wells) g = g.parent; target = { x: g.position.x, z: g.position.z }; }
+    wanted = null;
+    if (hit && pressed) { let g = hit.object; while (g.parent !== wells) g = g.parent; wanted = g.userData.room; target = { x: g.position.x, z: g.position.z }; }
     else if (ray.ray.intersectPlane(floor, p)) target = { x: p.x, z: p.z };
   };
-  const onDown = e => { pointing = true; ac && ac.resume(); aim(e); };
-  const onMove = e => { if (pointing) aim(e); };
+  const onDown = e => { pointing = true; pressed = [e.clientX, e.clientY]; ac && ac.resume(); aim(e); };
+  // a slightly shaky click isn't a drag; a real drag steers, and forgets the clicked staircase
+  const onMove = e => {
+    if (!pointing || (pressed && Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) < 10)) return;
+    pressed = null; aim(e);
+  };
   const onUp = () => { pointing = false; };
   const onBlur = () => held.clear();
   addEventListener("keydown", onKey, true); addEventListener("keyup", onKey, true);
@@ -509,7 +512,6 @@ export function openSurface(view, audio) {
     view.setActive(true); view.exitSurface(); // walk back down the stairs
     if (audio) audio.setMusic(music);
   }
-  down.onclick = leave;
   // go down a different staircase: change to its room, then play the climb down
   function descend(id) {
     finished || view.fadeOut().then(() => {
@@ -624,9 +626,12 @@ export function openSurface(view, audio) {
     camera.position.set(pos.x, Math.max(y + 5 + lift * 4.5, hill(pos.x, pos.z + 11.5) + 2.5), pos.z + 11.5); camera.lookAt(pos.x, y + 1.6, pos.z - 3);
     far.position.set(pos.x, 0, pos.z);
     view.renderer.render(scene, camera);
-    if (armed && best < 1.5) {
-      armed = false; target = null;
-      if (near.id === startRoom.id) leave(); else descend(near.id);
+    // go down a staircase you clicked on, or one you steer into with the keys
+    const clicked = wanted && Math.hypot(pos.x - wanted.x * CELL, pos.z + wanted.y * CELL) < 1.5 ? wanted : null;
+    const use = clicked || (held.size && armed && best < 1.5 ? near : null);
+    if (use) {
+      armed = false; target = null; wanted = null;
+      if (use.id === startRoom.id) leave(); else descend(use.id);
     }
   });
 }
