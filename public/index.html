@@ -1,907 +1,178 @@
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Shared Maze</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Young+Serif&family=Instrument+Sans:wght@400;600&display=swap" rel="stylesheet">
-<style>
-  :root {
-    --paper: #e8ebe3; --ink: #1c2b2c; --faded: #9aa59f; --amber: #b8730c; --line: #c9d0c6;
-    --serif: "Young Serif", Georgia, serif; --sans: "Instrument Sans", system-ui, sans-serif;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root { --paper: #172120; --ink: #e3e8df; --faded: #5f6e69; --amber: #e0a043; --line: #2c3b39; }
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 var(--sans); }
-  main { max-width: 80rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
-  h1 { font: 2rem/1.15 var(--serif); margin: 0 0 .75rem; }
-  p.desc { white-space: pre-wrap; margin: 0 0 2rem; max-width: 44rem; }
-  .panels { display: grid; grid-template-columns: 1fr; gap: 2rem; align-items: start; }
-  @media (min-width: 48rem) { .panels { grid-template-columns: 24rem 1fr; } }
-  .panels .mapwrap { margin-top: 0; }
-  /* With the 3D view the character does the walking. The door buttons stay for screen readers and keyboard-only
-     visitors: hidden until focused. Without 3D they remain the way to move around. */
-  body.has3d .compass:not(:focus-within) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  body.has3d .panels { grid-template-columns: 1fr; }
-  .mapwrap { margin-top: 2rem; }
-  .mapwrap h2 { font: 1.1rem var(--serif); margin: 0 0 .5rem; }
-  #map { width: min(100%, 20rem); height: auto; display: block; border: 2px solid var(--line); border-radius: 2px; }
-  #scene, #previewScene { display: block; width: 100%; height: auto; border: 2px solid var(--ink); border-radius: 2px; margin: 0 0 1.25rem; }
-  #previewScene { margin: .75rem 0 .25rem; border-color: var(--line); }
-  .group { margin: .75rem 0 0; }
-  .group > span { font-weight: 600; display: block; }
-  .chip { display: inline-flex; align-items: center; gap: .4rem; border: 2px solid var(--line); border-radius: 2px; padding: .2rem .6rem; margin: .3rem .4rem 0 0; cursor: pointer; font-weight: 400; }
-  .chip:has(input:checked) { border-color: var(--ink); }
-  .chip:has(input:focus-visible) { outline: 3px solid var(--amber); outline-offset: 2px; }
-  .chip input { margin: 0; }
-  #map g.visited { cursor: pointer; }
-  #map g.visited:hover rect:first-of-type { stroke: #e0a043; }
-  #map g.visited:focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
-  .stage { position: relative; width: 100%; aspect-ratio: 16 / 10; max-height: 80vh; border: 2px solid var(--ink); border-radius: 2px; overflow: hidden; background: #0b0f10; margin: 0 0 .5rem; }
-  .stage canvas { outline: none; }
-  @media (max-width: 40rem) { .stage { aspect-ratio: 4 / 3; } }
-  #build { max-width: 46rem; }
-  #previewStage { margin: .75rem 0 .25rem; border-color: var(--line); max-height: 60vh; }
-  #credits { margin-top: 2rem; font-size: .85rem; color: var(--faded); }
-  #credits summary { cursor: pointer; }
-  #credits li { margin: .25rem 0; }
-  #credits a { color: inherit; }
-  .pixwrap { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-start; margin-top: .5rem; }
-  .picgrid { display: grid; grid-template-columns: repeat(10, 1.7rem); grid-auto-rows: 1.7rem; border: 2px solid var(--ink); touch-action: none; user-select: none; background: #888; gap: 1px; }
-  .px { padding: 0; border: 0; border-radius: 0; cursor: crosshair; }
-  .px:focus-visible { outline: 3px solid var(--amber); outline-offset: -3px; z-index: 1; }
-  .palette { display: grid; grid-template-columns: repeat(8, 1.9rem); gap: .3rem; margin-bottom: .6rem; }
-  .sw { width: 1.9rem; height: 1.9rem; padding: 0; border: 2px solid var(--line); border-radius: 2px; cursor: pointer; }
-  .sw[aria-pressed="true"] { border-color: var(--ink); outline: 2px solid var(--ink); outline-offset: 1px; }
-  .btn.small { font-size: .85rem; padding: .3rem .7rem; }
-  .quest { margin-top: 1.25rem; padding-top: 1rem; border-top: 2px solid var(--line); max-width: 24rem; }
-  .quest h3 { font: 1.05rem var(--serif); margin: 0 0 .4rem; }
-  .qitems { list-style: none; padding: 0; margin: 0 0 .6rem; display: flex; gap: .6rem; flex-wrap: wrap; }
-  .qitems li { border: 2px solid var(--line); border-radius: 2px; padding: .15rem .55rem; font-size: .9rem; color: var(--faded); }
-  .qitems li.now { border-color: var(--amber); color: var(--ink); font-weight: 600; }
-  .qitems li.got { border-color: var(--ink); color: var(--ink); }
-  .qtext { display: flex; align-items: center; gap: .6rem; margin: 0 0 .4rem; font-size: .95rem; }
-  .qmsg { margin: .3rem 0; font-weight: 600; color: var(--amber); min-height: 1.4rem; font-size: .95rem; }
-  .linkbtn { background: none; border: 0; padding: 0; font: inherit; font-size: .85rem; color: var(--faded); text-decoration: underline; cursor: pointer; }
-  .audiobar { display: flex; gap: 1.25rem; margin: 0 0 1rem; font-size: .9rem; }
-  .audiobar label { display: inline-flex; gap: .4rem; align-items: center; cursor: pointer; }
-  .cpicker { margin: .75rem 0 0; }
-  .cpicker > span { font-weight: 600; display: block; }
-  .cprow { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; margin-top: .3rem; }
-  .cprow input[type=color] { width: 2.4rem; height: 1.9rem; padding: 0; border: 2px solid var(--line); background: none; cursor: pointer; }
-  .cpick { display: grid; grid-template-areas: ". n ." "w c e" ". s ."; grid-template-columns: repeat(3, 6.6rem); gap: .4rem; margin: .5rem 0; }
-  .cp { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .1rem; min-height: 3.6rem; padding: .3rem; border: 2px dashed var(--amber); background: transparent; color: var(--amber); border-radius: 2px; cursor: pointer; font: 600 .8rem var(--sans); }
-  .cp .arr { font-size: 1.3rem; line-height: 1; }
-  .cp[data-state="open"] { background: var(--amber); color: var(--paper); border-style: solid; }
-  .cp[data-state="closed"] { border-color: var(--faded); color: var(--faded); background: repeating-linear-gradient(45deg, transparent 0 6px, var(--line) 6px 7px); }
-  .cp:disabled { cursor: not-allowed; border-style: solid; border-color: var(--line); color: var(--faded); background: transparent; }
-  .cp:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
-  .cp.n { grid-area: n; } .cp.s { grid-area: s; } .cp.e { grid-area: e; } .cp.w { grid-area: w; }
-  .cc { grid-area: c; display: flex; align-items: center; justify-content: center; font: .8rem var(--serif); color: var(--faded); text-align: center; }
-  .legend { color: var(--faded); font-size: .85rem; margin: .5rem 0 0; }
-  .meta { color: var(--faded); font-size: .85rem; margin-top: 2.5rem; }
-
-  /* compass: the doors are the interface */
-  .compass { display: grid; grid-template-columns: 1fr 1fr 1fr; grid-template-rows: repeat(3, 4.25rem); gap: .5rem; max-width: 22rem; }
-  .compass .north { grid-area: 1 / 2; } .compass .west { grid-area: 2 / 1; }
-  .compass .east { grid-area: 2 / 3; }  .compass .south { grid-area: 3 / 2; }
-  .door { font: 600 .95rem var(--sans); border: 2px solid var(--ink); background: transparent; color: var(--ink);
-          border-radius: 2px; cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-  .door small { font-weight: 400; opacity: .75; }
-  .door:hover { background: var(--ink); color: var(--paper); }
-  .door.unbuilt { border-style: dashed; border-color: var(--amber); color: var(--amber); }
-  .door.unbuilt:hover { background: var(--amber); color: var(--paper); }
-  .wall { border: 2px solid var(--line); background: repeating-linear-gradient(45deg, transparent 0 6px, var(--line) 6px 7px); border-radius: 2px; }
-  :focus-visible { outline: 3px solid var(--amber); outline-offset: 2px; }
-
-  form { margin-top: 1.5rem; border-top: 2px solid var(--ink); padding-top: 1.25rem; }
-  form h2 { font: 1.3rem var(--serif); margin: 0 0 1rem; }
-  label { display: block; font-weight: 600; margin: 1rem 0 .25rem; }
-  input[type=text], textarea { width: 100%; font: inherit; color: inherit; background: transparent; border: 2px solid var(--ink); border-radius: 2px; padding: .5rem .6rem; }
-  textarea { min-height: 7rem; resize: vertical; }
-  fieldset { border: 0; padding: 0; margin: 1rem 0 0; }
-  legend { font-weight: 600; padding: 0; }
-  fieldset label { display: inline-flex; gap: .4rem; align-items: center; font-weight: 400; margin: .4rem 1rem 0 0; }
-  .actions { display: flex; gap: .75rem; margin-top: 1.25rem; }
-  .btn { font: 600 1rem var(--sans); padding: .55rem 1.1rem; border: 2px solid var(--ink); background: var(--ink); color: var(--paper); border-radius: 2px; cursor: pointer; }
-  .btn.ghost { background: transparent; color: var(--ink); }
-  .error { color: var(--amber); font-weight: 600; min-height: 1.5rem; margin-top: .75rem; }
-  .top { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; align-items: start; }
-  @media (min-width: 60rem) { .top { grid-template-columns: minmax(0, 1fr) 20rem; } }
-  .top .mapwrap { margin-top: 0; }
-  #previewWrap { position: sticky; top: 0; z-index: 2; background: var(--paper); padding: .5rem 0; }
-  #previewWrap .stage, #previewWrap #previewScene { max-height: 40vh; margin: 0 0 .5rem; }
-  body.building :is(#name, .top, #hint, #desc, .panels) { display: none; }
-  body.saving, body.saving * { cursor: wait !important; }
-  .stage:fullscreen { aspect-ratio: auto; max-height: none; height: 100%; border: 0; margin: 0; }
-  [hidden] { display: none; }
-</style>
-<script type="importmap">{ "imports": { "three": "/vendor/three/three.module.js", "three/addons/": "/vendor/three-addons/" } }</script>
-</head>
-<body>
-<main>
-  <h1 id="name">Loading…</h1>
-  <div class="top"><div>
-  <div id="stage" class="stage" role="img" aria-label="The room" hidden></div>
-  <svg id="scene" viewBox="0 0 600 160" role="img" aria-label="The room"></svg>
-  <div class="audiobar" id="audiobar" hidden>
-    <label><input type="checkbox" id="sfxOn"> Sound effects</label>
-    <label><input type="checkbox" id="musicOn"> Music</label>
-    <button type="button" class="linkbtn" id="fullBtn">Full screen (Esc to leave)</button>
-  </div>
-  </div>
-  <section class="mapwrap" aria-labelledby="mapTitle">
-    <h2 id="mapTitle">Your map</h2>
-    <svg id="map" role="img" aria-label="Map of the rooms you have visited"></svg>
-    <p class="legend">Rooms you've visited, carved out of solid rock. Click one to go back to it. Dashed amber paths are still unbuilt. The gold arrow points toward the item you're looking for.</p>
-    <div class="quest" id="quest">
-      <h3>Quest</h3>
-      <ul class="qitems" id="questItems"></ul>
-      <p class="qtext"><svg id="questArrow" width="30" height="30" viewBox="-15 -15 30 30" aria-hidden="true"><polygon points="0,-12 8,9 0,4 -8,9" fill="#e0a043" stroke="#7a4b00" stroke-width="1.5"/></svg><span id="questText"></span></p>
-      <p class="qmsg" id="questMsg" role="status"></p>
-    </div>
-  </section>
-  </div>
-  <p class="legend" id="hint" hidden style="margin: 0 0 1.5rem">Walk with the arrow keys or WASD, or click where you want to go. Walk or click through a doorway to enter the next room; a boarded-up doorway means you can build there. Spiral staircases lead up to the surface, but their hatches stay sealed until you have found the axe, the bow and the key (see the Quest panel).</p>
-  <p class="desc" id="desc"></p>
-  <div class="panels">
-  <nav class="compass" id="compass" aria-label="Exits"></nav>
-
-  </div>
-
-  <form id="build" hidden>
-    <h2 id="buildTitle">Build the room to the north</h2>
-    <div id="previewWrap">
-      <div id="previewStage" class="stage" aria-hidden="true" hidden></div>
-      <svg id="previewScene" viewBox="0 0 600 160" aria-hidden="true"></svg>
-      <button type="button" class="btn ghost small" id="random">Randomise everything</button>
-    </div>
-    <label for="rname">Room name</label>
-    <input id="rname" type="text" maxlength="60" required>
-    <label for="rdesc">Description (optional)</label>
-    <textarea id="rdesc" maxlength="600" rows="3"></textarea>
-    <fieldset id="pictureField">
-      <legend>Picture to hang on the wall (10 &times; 10 pixels)</legend>
-      <div class="pixwrap">
-        <div id="picGrid" class="picgrid" role="group" aria-label="Pixel picture, 10 rows of 10"></div>
-        <div>
-          <div id="picPalette" class="palette" role="group" aria-label="Colours"></div>
-          <button type="button" class="btn ghost small" id="picFill">Fill with this colour</button>
-          <button type="button" class="btn ghost small" id="picClear">Clear</button>
-        </div>
-      </div>
-    </fieldset>
-    <fieldset id="design">
-      <legend>Design your room</legend>
-      <div id="designGroups"></div>
-    </fieldset>
-    <fieldset id="extras">
-      <legend>Paths leading out of your room</legend>
-      <p class="legend" style="margin:.25rem 0 0">Click a direction to open a path or close it off.</p>
-      <label for="rlen">Shape</label>
-      <select id="rlen" style="font:inherit"><option value="1">Single room</option><option value="2">Corridor, 2 squares long</option><option value="3">Corridor, 3 squares long</option><option value="4">Corridor, 4 squares long</option></select>
-      <p class="legend">A corridor runs straight ahead. Side paths you leave open appear along it wherever there is space.</p>
-      <div id="cpick" class="cpick" role="group" aria-label="Paths out of your room"></div>
-    </fieldset>
-    <p class="legend" id="note"></p>
-    <div class="error" id="err" role="alert"></div>
-    <div class="actions">
-      <button class="btn" type="submit">Build room</button>
-      <button class="btn ghost" type="button" id="cancel">Cancel</button>
-    </div>
-  </form>
-
-  <p class="meta" id="meta"></p>
-  <details id="credits" hidden><summary>Credits</summary><p>3D models used on this site are licensed CC BY 4.0 (<a href="https://creativecommons.org/licenses/by/4.0/">licence</a>) and were made with <a href="https://www.sloyd.ai/free-3d-models">Sloyd</a>:</p><ul id="creditList"></ul></details>
-</main>
-
-<script type="module">
-const DIRS = ["north", "east", "south", "west"];
-const OPPOSITE = { north: "south", south: "north", east: "west", west: "east" };
-const $ = id => document.getElementById(id);
-let current = null, preview = {}, buildDir = null, deadEndOk = true, epoch = null;
-
-// ---- design options and drawing ------------------------------------------
-// Keep these keys in sync with STYLE_OPTIONS in server.js.
-const SVGNS = "http://www.w3.org/2000/svg", CELL = 24, RADIUS = 3;
-const WALLS = {
-  stone:     { label: "Grey stone",   shades: ["#8b9094", "#7d8286", "#979ca0"], mortar: "#5c6064" },
-  mossy:     { label: "Mossy stone",  shades: ["#6f8068", "#788a70", "#657560"], mortar: "#45523f", moss: true },
-  sandstone: { label: "Sandstone",    shades: ["#c9a874", "#d3b483", "#bf9d68"], mortar: "#9b7e4f" },
-  basalt:    { label: "Dark basalt",  shades: ["#454c52", "#3c4348", "#50585e"], mortar: "#23282b" },
-  brick:     { label: "Red brick",    shades: ["#a2503f", "#b35a47", "#92453a"], mortar: "#5e2c24" },
-};
-const LIGHTS = {
-  torch:    { label: "Torches",          glow: "#ffb347", dim: 0.22, floor: "#dcb88a" },
-  candles:  { label: "Candles",          glow: "#ffd98a", dim: 0.32, floor: "#e3d3a6" },
-  crystals: { label: "Glowing crystals", glow: "#7fd6ff", dim: 0.32, floor: "#9fb9c9" },
-  dark:     { label: "Darkness",         glow: "#ffffff", dim: 0.6,  floor: "#6e675a" },
-};
-const FLOORS = { flagstone: "Flagstones", planks: "Wooden planks", dirt: "Packed earth", tiles: "Chequered tiles" };
-const FEATURES = { none: "Nothing", fountain: "Fountain", statue: "Statue", pillars: "Pillars", campfire: "Campfire", table: "Feast table", staircase: "Spiral staircase to the surface (sealed until the quest is done)" };
-const DECOR = { barrels: "Barrels", crates: "Crates", chest: "Chest", bookshelf: "Bookshelf", rug: "Rug", banners: "Banners" };
-const MAX_DECOR = 3;
-const WALLPAPERS = { none: "None (bare stone)", plain: "Plain", stripes: "Stripes", diamonds: "Diamonds", dots: "Dots" };
-const MUSIC = { none: "Silence", harp: "Harp", tavern: "Tavern jig", dungeon: "Dungeon drone", chimes: "Wind chimes", march: "Marching drums", lullaby: "Lullaby waltz" };
-const PRESET_COLORS = ["#f4ecd8", "#d9c9a8", "#e8b4b8", "#b8d4b0", "#a9c9e8", "#c9b8e8", "#f0d078", "#c97b5a", "#2f4a7a", "#2f5a3f", "#3a3f44", "#b03a48"];
-// The 16 colours of the 10 x 10 wall picture. A picture is 100 characters, one hex digit per pixel.
-const PICTURE_COLORS = ["#f4ecd8", "#1b1b1b", "#ffffff", "#c0392b", "#e67e22", "#f1c40f", "#8bc34a", "#2e7d32", "#1abc9c", "#5dade2", "#2e5aac", "#7e57c2", "#ec7fb0", "#8d5524", "#d7b98e", "#7f8c8d"];
-const COLOR_NAMES = ["Paper", "Black", "White", "Red", "Orange", "Yellow", "Light green", "Green", "Teal", "Sky blue", "Blue", "Purple", "Pink", "Brown", "Tan", "Grey"];
-
 // Optional 3D models the site owner added (see public/models/README.md). Keep going without them if the list can't load.
 const MODELS = await fetch("/api/models").then(r => r.json()).then(d => d.models || []).catch(() => []);
 for (const m of MODELS) (m.slot === "center" ? FEATURES : DECOR)[m.key] = m.label;
+const PUZZLES = { none: "No puzzle", key: "Hidden key", block: "Push a block", keypad: "Keypad" };
+const furnitureCount = st => st.decor.filter(d => d !== "rug" && d !== "banners").length;
+const needsFurniture = p => p === "key" || p === "keypad";
+const DEFAULT_STYLE = { puzzle: "none", wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "", wallpaper: "none", paper: "#d9c9a8", tileA: "", tileB: "", music: "none" };
 const DEFAULT_STYLE = { wall: "stone", floor: "flagstone", light: "torch", feature: "none", decor: [], picture: "", wallpaper: "none", paper: "#d9c9a8", tileA: "", tileB: "", music: "none" };
 const STEP = { north: [0, 1], south: [0, -1], east: [1, 0], west: [-1, 0] };
 
 function svg(tag, attrs, ...kids) {
-  const e = document.createElementNS(SVGNS, tag);
-  for (const k in attrs) e.setAttribute(k, attrs[k]);
-  for (const c of kids) if (c) e.append(c);
-  return e;
-}
-function cleanStyle(st) {
-  const out = {};
-  out.wall = st && WALLS[st.wall] ? st.wall : DEFAULT_STYLE.wall;
-  out.floor = st && FLOORS[st.floor] ? st.floor : DEFAULT_STYLE.floor;
-  out.light = st && LIGHTS[st.light] ? st.light : DEFAULT_STYLE.light;
-  out.feature = st && FEATURES[st.feature] ? st.feature : DEFAULT_STYLE.feature;
-  out.decor = [...new Set((st && Array.isArray(st.decor) ? st.decor : []).filter(d => DECOR[d]))].slice(0, MAX_DECOR);
-  out.picture = st && typeof st.picture === "string" && /^[0-9a-f]{100}$/.test(st.picture) ? st.picture : "";
-  out.wallpaper = st && WALLPAPERS[st.wallpaper] ? st.wallpaper : DEFAULT_STYLE.wallpaper;
-  out.music = st && MUSIC[st.music] ? st.music : DEFAULT_STYLE.music;
-  const hex = (v, fallback) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : fallback;
-  out.paper = hex(st && st.paper, DEFAULT_STYLE.paper); out.tileA = hex(st && st.tileA, ""); out.tileB = hex(st && st.tileB, "");
-  return out;
-}
-
-// A tile of staggered bricks. `scale` sizes it; `extra` can add a patternTransform.
-function brickPattern(id, mat, scale, extra) {
-  const bricks = [[0, 0, 12, 8], [12, 0, 12, 8], [6, 8, 12, 8], [-6, 8, 12, 8], [18, 8, 12, 8]];
-  const p = svg("pattern", Object.assign({ id, width: 24 * scale, height: 16 * scale, viewBox: "0 0 24 16", patternUnits: "userSpaceOnUse" }, extra));
-  bricks.forEach(([x, y, w, h], i) =>
-    p.append(svg("rect", { x, y, width: w, height: h, fill: mat.shades[i % 3], stroke: mat.mortar, "stroke-width": 1 })));
-  if (mat.moss) [[4, 2, 3, 1.5], [16, 10, 3.5, 1.8], [9, 13, 2.5, 1.2], [20, 3, 2, 1]].forEach(([cx, cy, rx, ry]) =>
-    p.append(svg("ellipse", { cx, cy, rx, ry, fill: "#5f8a4a", opacity: 0.55 })));
-  return p;
-}
-
-// The illustrated view of a room, used on the room page and in the build form's preview.
-function renderScene(el, styleIn, pfx) {
-  const st = cleanStyle(styleIn), wall = WALLS[st.wall], light = LIGHTS[st.light];
-  const W = 600, H = 160, WALL_H = 110, kids = [];
-  const url = id => "url(#" + pfx + id + ")";
-  kids.push(svg("defs", {}, brickPattern(pfx + "w", wall, 2),
-    svg("radialGradient", { id: pfx + "g" },
-      svg("stop", { offset: "0", "stop-color": light.glow, "stop-opacity": 0.7 }),
-      svg("stop", { offset: "1", "stop-color": light.glow, "stop-opacity": 0 }))));
-  kids.push(svg("rect", { x: 0, y: 0, width: W, height: WALL_H, fill: url("w") }));
-  kids.push(svg("rect", { x: 0, y: WALL_H, width: W, height: H - WALL_H, fill: url("w") }));
-  kids.push(svg("rect", { x: 0, y: WALL_H, width: W, height: H - WALL_H, fill: "#000", opacity: 0.38 }));
-  kids.push(svg("rect", { x: 0, y: WALL_H - 1, width: W, height: 3, fill: wall.mortar }));
-
-  // Feature in the middle of the room
-  if (st.feature === "fountain") {
-    kids.push(svg("ellipse", { cx: 300, cy: 142, rx: 62, ry: 14, fill: "#6c7378" }),
-      svg("ellipse", { cx: 300, cy: 140, rx: 52, ry: 10, fill: "#5aa6d6" }),
-      svg("rect", { x: 294, y: 96, width: 12, height: 44, fill: "#7d8286" }),
-      svg("ellipse", { cx: 300, cy: 96, rx: 24, ry: 6, fill: "#8d9296" }),
-      svg("path", { d: "M300 92 Q268 96 270 132 M300 92 Q332 96 330 132 M300 92 Q300 110 300 130", stroke: "#a9dcf5", "stroke-width": 3, fill: "none", opacity: 0.85 }));
-  } else if (st.feature === "statue") {
-    kids.push(svg("rect", { x: 274, y: 116, width: 52, height: 34, fill: "#7a7f83" }),
-      svg("rect", { x: 270, y: 112, width: 60, height: 8, fill: "#8d9296" }),
-      svg("path", { d: "M282 112 L289 64 Q300 56 311 64 L318 112Z", fill: "#9aa0a4" }),
-      svg("circle", { cx: 300, cy: 50, r: 12, fill: "#a8aeb2" }),
-      svg("path", { d: "M289 68 L268 52 L272 47 L292 60Z", fill: "#9aa0a4" }));
-  } else if (st.feature === "pillars") {
-    for (const x of [200, 370]) {
-      kids.push(svg("rect", { x, y: 0, width: 30, height: H, fill: "#868b8f" }),
-        svg("rect", { x: x + 5, y: 0, width: 6, height: H, fill: "#a3a8ac" }),
-        svg("rect", { x: x - 6, y: 0, width: 42, height: 12, fill: "#767b7f" }),
-        svg("rect", { x: x - 6, y: H - 12, width: 42, height: 12, fill: "#767b7f" }));
-    }
-  }
-
-  // Dim the whole room, then add light sources on top so they stay bright
-  kids.push(svg("rect", { x: 0, y: 0, width: W, height: H, fill: "#000", opacity: light.dim }));
-  const glows = [];
-  const glow = (cx, cy, r) => glows.push(svg("circle", { cx, cy, r, fill: url("g") }));
-  if (st.light === "torch") {
-    for (const x of [100, 500]) {
-      kids.push(svg("rect", { x: x - 3, y: 46, width: 6, height: 24, fill: "#3a2f28" }),
-        svg("path", { d: `M${x} 14 C${x + 11} 28 ${x + 9} 46 ${x} 46 C${x - 9} 46 ${x - 11} 28 ${x} 14Z`, fill: "#ff8a1f" }),
-        svg("path", { d: `M${x} 26 C${x + 5} 34 ${x + 4} 44 ${x} 44 C${x - 4} 44 ${x - 5} 34 ${x} 26Z`, fill: "#ffe08a" }));
-      glow(x, 34, 130);
-    }
-  } else if (st.light === "candles") {
-    [[140, 0], [166, 6], [440, 2], [466, 8], [492, 0]].forEach(([x, dy]) => {
-      const y = 136 + dy / 2;
-      kids.push(svg("rect", { x: x - 3, y, width: 6, height: 14, fill: "#efe6d0" }),
-        svg("ellipse", { cx: x, cy: y - 5, rx: 3, ry: 6, fill: "#ffcf5a" }));
-      glow(x, y - 5, 55);
-    });
-  } else if (st.light === "crystals") {
-    [[110, 38], [150, 26], [450, 30], [490, 44]].forEach(([x, h]) => {
-      kids.push(svg("polygon", { points: `${x},${H - 6} ${x + 9},${H - 6 - h} ${x + 18},${H - 6}`, fill: "#7fd6ff", stroke: "#d8f3ff", "stroke-width": 1.5 }));
-      glow(x + 9, H - 6 - h / 2, 85);
-    });
-  }
-  kids.push(...glows);
-  el.replaceChildren(...kids);
-  el.setAttribute("aria-label", `A room with walls of ${wall.label.toLowerCase()}, lit by ${light.label.toLowerCase()}` +
-    (st.feature === "none" ? "." : `, with a ${FEATURES[st.feature].toLowerCase()}.`));
-}
-
-// ---- minimap: solid rock with passages and rooms carved out of it ----------
-let seen = {};   // roomId -> { x, y, exits }, remembered in this browser
-
-function loadSeen() {
-  try {
-    const s = JSON.parse(localStorage.getItem("maze-seen") || "null");
-    if (s && s.epoch === epoch) { seen = s.rooms; return; }
-  } catch {}
-  seen = {}; // first visit, or the maze was reset
-}
-function saveSeen() {
-  try { localStorage.setItem("maze-seen", JSON.stringify({ epoch, rooms: seen })); } catch {}
-}
-function drawMap() {
-  const map = $("map"), cx = current.x, cy = current.y;
-  const px = x => (x - cx) * CELL, py = y => -(y - cy) * CELL; // north is up
-  const half = (RADIUS + 0.5) * CELL, OUTLINE = "#14181a", FLOOR = "#cdbf9f";
-  map.setAttribute("viewBox", [-half, -half, half * 2, half * 2].join(" "));
-
-  // Textures are pinned to the world, so the stone doesn't slide around as you move.
-  const pin = { patternTransform: `translate(${-cx * CELL} ${cy * CELL})` };
-  const rock = { shades: ["#2d3336", "#343b3f", "#292f32"], mortar: "#1b1f21" };
-  const defs = svg("defs", {}, brickPattern("mm-rock", rock, 1, pin),
-    ...Object.entries(WALLS).map(([k, m]) => brickPattern("mm-" + k, m, 0.5, pin)));
-
-  const here = new Set(Object.values(seen).map(r => r.x + "," + r.y));
-  const dug = [], stubs = [], rooms = [], holes = new Set();
-  const passage = (x1, y1, x2, y2, floor) => dug.push(
-    svg("line", { x1, y1, x2, y2, stroke: OUTLINE, "stroke-width": 11 }),
-    svg("line", { x1, y1, x2, y2, stroke: floor, "stroke-width": 7 }));
-
-  for (const [id, r] of Object.entries(seen)) {
-    const x = px(r.x), y = py(r.y);
-    for (const [d, target] of Object.entries(r.exits)) {
-      const [dx, dy] = STEP[d], nx = r.x + dx, ny = r.y + dy;
-      const known = here.has(nx + "," + ny);
-      if (target === null) {            // unbuilt path: a dark dead-end tunnel marked in amber
-        passage(x, y, x + dx * CELL * .8, y - dy * CELL * .8, "#2a2f32");
-        stubs.push(svg("line", { x1: x, y1: y, x2: x + dx * CELL * .8, y2: y - dy * CELL * .8, stroke: "#e0a043", "stroke-width": 2, "stroke-dasharray": "3 3" }));
-      } else if (known) {               // door between two rooms you've seen: carve once
-        if (d === "north" || d === "east") passage(x, y, x + dx * CELL, y - dy * CELL, FLOOR);
-      } else {                          // door to a room you haven't visited
-        passage(x, y, x + dx * CELL, y - dy * CELL, FLOOR);
-        holes.add(nx + "," + ny);
-      }
-    }
-    const st = cleanStyle(r.style);
-    const label = r.name || "a room you've visited";
-    const g = svg("g", {},
-      svg("title", {}, label),
-      svg("rect", { x: x - 9, y: y - 9, width: 18, height: 18, fill: `url(#mm-${st.wall})`, stroke: OUTLINE, "stroke-width": 1.5 }),
-      svg("rect", { x: x - 5, y: y - 5, width: 10, height: 10, fill: LIGHTS[st.light].floor, stroke: OUTLINE, "stroke-width": 1 }));
-    if (id === current.id) {
-      g.append(svg("rect", { x: x - 12, y: y - 12, width: 24, height: 24, fill: "none", stroke: "#e0a043", "stroke-width": 2.5 }),
-        svg("circle", { cx: x, cy: y, r: 2.5, fill: "#b8730c" }));
-      g.setAttribute("aria-label", label + " (you are here)");
-    } else {
-      // Rooms you've walked through are shortcuts: click (or press Enter on) one to go back to it.
-      g.setAttribute("class", "visited"); g.setAttribute("tabindex", "0"); g.setAttribute("role", "button");
-      g.setAttribute("aria-label", "Go to " + label);
-      g.onclick = () => go(id);
-      g.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(id); } };
-    }
-    rooms.push(g);
-  }
-  const unknown = [...holes].map(k => {
-    const [ux, uy] = k.split(",").map(Number);
-    return svg("rect", { x: px(ux) - 5, y: py(uy) - 5, width: 10, height: 10, fill: "#1e2326", stroke: "#4a5256", "stroke-width": 1 });
-  });
-  const marks = [];
-  if (quest.stage < 3 && quest.target) {   // where the item is: a marker if it's on the map, otherwise an arrow at the edge
-    const dx = quest.target.x - cx, dy = quest.target.y - cy, len = Math.hypot(dx, dy);
-    if (Math.max(Math.abs(dx), Math.abs(dy)) <= RADIUS) {
-      const x = px(quest.target.x), y = py(quest.target.y);
-      marks.push(svg("circle", { cx: x, cy: y, r: 6, fill: "#ffd45a", stroke: "#7a4b00", "stroke-width": 1.5 }),
-        svg("text", { x, y: y + 3.2, "text-anchor": "middle", "font-size": 9, "font-weight": 700, fill: "#5b3500" }, "?"));
-    } else if (len > 0) {
-      const ux = dx / len, uy = -dy / len, t = (half - 13) / Math.max(Math.abs(ux), Math.abs(uy)), ax = ux * t, ay = uy * t;
-      marks.push(svg("g", { transform: `translate(${ax} ${ay}) rotate(${Math.atan2(uy, ux) * 180 / Math.PI})` },
-        svg("polygon", { points: "10,0 -6,-8 -2,0 -6,8", fill: "#ffd45a", stroke: "#7a4b00", "stroke-width": 1.3 })),
-        svg("text", { x: ax - ux * 19, y: ay - uy * 19 + 3, "text-anchor": "middle", "font-size": 9, "font-weight": 700, fill: "#ffd45a", stroke: "#14181a", "stroke-width": 2.5, "paint-order": "stroke" }, String(Math.abs(dx) + Math.abs(dy))));
-    }
-  }
-  // Corridors: fill in between their squares so they read as one long room
-  const walls = [], floors = [];
-  for (const r of Object.values(seen)) {
-    const run = r.style && r.style.run;
-    if (!run) continue;
-    for (const d of ["north", "east"]) {
-      const next = seen[r.exits[d]];
-      if (!next || !next.style || next.style.run !== run) continue;
-      const x = px(r.x), y = py(r.y), up = d === "north", st = cleanStyle(r.style);
-      const strip = (width, from, length, attrs) => svg("rect", up
-        ? { x: x - width / 2, y: y - from - length, width, height: length, ...attrs }
-        : { x: x + from, y: y - width / 2, width: length, height: width, ...attrs });
-      walls.push(strip(18, 0, CELL, { fill: `url(#mm-${st.wall})`, stroke: OUTLINE, "stroke-width": 1.5 }));
-      floors.push(strip(9, 4, CELL - 8, { fill: LIGHTS[st.light].floor, "pointer-events": "none" }));
-    }
-  }
-  map.replaceChildren(defs, svg("rect", { x: -half, y: -half, width: half * 2, height: half * 2, fill: "url(#mm-rock)" }),
-    ...dug, ...stubs, ...unknown, ...walls, ...rooms, ...floors, ...marks);
-}
-
-async function api(url, opts) {
-  const res = await fetch(url, opts && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts) });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || "Something went wrong.");
-  return data;
-}
-
-async function go(id, opts = {}) {
-  if (view?.fighting) { // no slipping away by map, button or Back
-    if (current && location.hash.slice(1) !== current.id) history.replaceState(null, "", "#" + current.id);
-    view.shut(); return;
-  }
-  try {
-    const { room, cells, preview: pv, totalRooms, epoch: ep, removed } = await api("/api/rooms/" + encodeURIComponent(id));
-    if (view) await view.fadeOut(); // no-op if a door already started the fade
-    room.cells = cells; current = room; preview = pv; buildDir = null;
-    if (ep !== epoch) { epoch = ep; loadSeen(); }
-    // Forget rooms a moderator deleted, and turn doors into them back into unbuilt paths.
-    const gone = new Set(removed || []);
-    for (const id of Object.keys(seen)) if (gone.has(id)) delete seen[id];
-    for (const r of Object.values(seen)) for (const d in r.exits) if (gone.has(r.exits[d])) r.exits[d] = null;
-    seen[room.id] = { x: room.x, y: room.y, exits: room.exits, style: room.style, name: room.name };
-    // Keep remembered neighbours up to date: if this room has a door to a room we've
-    // seen, that room has a door back (it may have been an unbuilt path when we last saw it).
-    for (const [d, target] of Object.entries(room.exits)) {
-      if (target && seen[target]) seen[target].exits[OPPOSITE[d]] = room.id;
-    }
-    for (const c of cells) seen[c.id] = { x: c.x, y: c.y, exits: c.exits, style: c.style, name: c.name };
-    saveSeen();
-    if (location.hash.slice(1) !== id) history.pushState(null, "", "#" + id);
-    await ensureTarget().catch(() => {});
-    render(totalRooms, opts);
-    drawMap();
-  } catch (e) {
-    if (view) view.cancelBusy();
-    $("name").textContent = "Lost";
-    $("desc").textContent = e.message;
-    $("compass").replaceChildren(); 
-    const back = document.createElement("button");
-    back.className = "btn"; back.textContent = "Back to the entrance";
-    back.onclick = start; $("compass").append(back);
-  }
+@@ -255,7 +252,6 @@ <h2 id="buildTitle">Build the room to the north</h2>
+out.decor = [...new Set((st && Array.isArray(st.decor) ? st.decor : []).filter(d => DECOR[d]))].slice(0, MAX_DECOR);
+out.picture = st && typeof st.picture === "string" && /^[0-9a-f]{100}$/.test(st.picture) ? st.picture : "";
+out.wallpaper = st && WALLPAPERS[st.wallpaper] ? st.wallpaper : DEFAULT_STYLE.wallpaper;
+  out.puzzle = st && PUZZLES[st.puzzle] ? st.puzzle : "none";
+out.music = st && MUSIC[st.music] ? st.music : DEFAULT_STYLE.music;
+const hex = (v, fallback) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : fallback;
+out.paper = hex(st && st.paper, DEFAULT_STYLE.paper); out.tileA = hex(st && st.tileA, ""); out.tileB = hex(st && st.tileB, "");
+@@ -483,12 +479,11 @@ <h2 id="buildTitle">Build the room to the north</h2>
 }
 
 function render(total, opts = {}) {
-  renderScene($("scene"), current.style, "s"); // the flat picture: used if 3D isn't available
-  if (view) {
-    $("stage").setAttribute("aria-label", $("scene").getAttribute("aria-label"));
-    view.setActive(true);
+  if (opts.enterFrom && current.exits[opts.enterFrom]) { puzzles.passed[doorPair(current.id, current.exits[opts.enterFrom])] = 1; savePuzzles(); }
+renderScene($("scene"), current.style, "s"); // the flat picture: used if 3D isn't available
+if (view) {
+$("stage").setAttribute("aria-label", $("scene").getAttribute("aria-label"));
+view.setActive(true);
+    view.setRoom(current, { ...puzzleOpts(), enterFrom: opts.enterFrom, item: itemHere(), itemAt: itemCell()?.id });
     view.setRoom(current, { enterFrom: opts.enterFrom, item: itemHere(), itemAt: itemCell()?.id });
-    spawnEnemies();
-    // The build form can leave the page scrolled down; bring the room back into view.
-    $("stage").scrollIntoView({ behavior: "auto", block: "nearest" });
-  }
-  $("name").textContent = current.name;       // textContent everywhere: visitors write this content
-  $("desc").textContent = current.description || ""; $("desc").hidden = !current.description;
-  $("build").hidden = true; document.body.classList.remove("building");
-  if (previewView) previewView.setActive(false);
-  $("meta").textContent = "Position (" + current.x + ", " + current.y + "), " + total + (total === 1 ? " room" : " rooms") + " built so far. Share this page's address to send someone to this exact room.";
-  updateQuestUI();
-  if (audio) audio.setMusic(current.style.music || "none");   // each room plays its own music
-  if (!view && itemHere()) collectItem();   // without the 3D view there is no walking, so arriving is enough
-  $("compass").replaceChildren(...DIRS.map(d => {
-    if (!(d in current.exits)) { const w = document.createElement("div"); w.className = "wall " + d; w.title = "Solid wall"; return w; }
-    const b = document.createElement("button");
-    const target = current.exits[d];
-    b.className = "door " + d + (target === null ? " unbuilt" : "");
-    b.append(d[0].toUpperCase() + d.slice(1));
-    const s = document.createElement("small");
-    s.textContent = target === null ? "Unbuilt: add a room" : (current.exitNames && current.exitNames[d] ? "To " + current.exitNames[d] : "Door");
-    b.append(s);
-    b.onclick = () => takeDoor(d, target);
-    return b;
-  }));
+// The build form can leave the page scrolled down; bring the room back into view.
+$("stage").scrollIntoView({ behavior: "auto", block: "nearest" });
 }
+@@ -498,7 +493,6 @@ <h2 id="buildTitle">Build the room to the north</h2>
+if (previewView) previewView.setActive(false);
+$("meta").textContent = "Position (" + current.x + ", " + current.y + "), " + total + (total === 1 ? " room" : " rooms") + " built so far. Share this page's address to send someone to this exact room.";
+updateQuestUI();
+  showPuzzle();
+if (audio) audio.setMusic(current.style.music || "none");   // each room plays its own music
+if (!view && itemHere()) collectItem();   // without the 3D view there is no walking, so arriving is enough
+$("compass").replaceChildren(...DIRS.map(d => {
+@@ -517,8 +511,7 @@ <h2 id="buildTitle">Build the room to the north</h2>
 
 // A door button: the character walks to the door, and the 3D view calls onExit/onUnbuilt on arrival.
 function takeDoor(d, target) {
-  if (view?.fighting) return view.shut();
+  if (view && target && view.isLocked(d)) view.toast("That door is locked. Solve the room's puzzle first.");
+  else if (view && !REDUCED_MOTION) view.walkToDoor(d);
   if (view && !REDUCED_MOTION) view.walkToDoor(d);
-  else if (target === null) openBuilder(d);
-  else go(target, { enterFrom: OPPOSITE[d] });
+else if (target === null) openBuilder(d);
+else go(target, { enterFrom: OPPOSITE[d] });
 }
-
-// The compass for choosing which paths lead out of the new room
-const ARROWS = { north: "\u25B2", east: "\u25B6", south: "\u25BC", west: "\u25C0" };
-function buildCompass(enterDir, around) {
-  const cp = $("cpick"); cp.replaceChildren();
-  const centre = document.createElement("div"); centre.className = "cc"; centre.textContent = "Your new room"; cp.append(centre);
-  const SHORT = { north: "n", east: "e", south: "s", west: "w" };
-  for (const d of DIRS) {
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "cp " + SHORT[d]; b.dataset.dir = d;
-    const arr = document.createElement("span"), txt = document.createElement("span"); arr.className = "arr"; arr.textContent = ARROWS[d]; arr.setAttribute("aria-hidden", "true");
-    b.append(arr, txt);
-    const name = d[0].toUpperCase() + d.slice(1);
-    const setState = (state, text) => {
-      b.dataset.state = state; txt.textContent = text;
-      b.setAttribute("aria-label", `${name}: ${text.toLowerCase()}`);
-      if (state === "open" || state === "closed") b.setAttribute("aria-pressed", state === "open");
-    };
-    if (d === OPPOSITE[enterDir]) { setState("entry", "You came from here"); b.disabled = true; }
-    else if (around[d] === "join") { setState("join", "Joins a room"); b.disabled = true; }
-    else if (around[d] === "wall") { setState("blocked", "Blocked by a wall"); b.disabled = true; }
-    else { setState("open", name + ": open"); b.onclick = () => setState(b.dataset.state === "open" ? "closed" : "open", b.dataset.state === "open" ? name + ": wall" : name + ": open"); }
-    cp.append(b);
-  }
-}
-const readExits = () => [...$("cpick").querySelectorAll('.cp[data-state="open"]')].map(b => b.dataset.dir);
-
-function openBuilder(dir) {
-  if (view?.fighting) return view.shut();
-  if (view) { view.setInputEnabled(false); view.setActive(false); }   // the room view rests while you design
-  buildDir = dir;
-  $("rlen").value = "1";
-  if (document.fullscreenElement) document.exitFullscreen();
-  document.body.classList.add("building");
-  $("buildTitle").textContent = "Build the room to the " + dir;
-  $("rname").value = ""; $("rdesc").value = ""; $("err").textContent = "";
-  const around = (preview[dir] || {}).around || {};
-  deadEndOk = (preview[dir] || {}).deadEndOk !== false;
-  $("note").textContent = deadEndOk ? "" : "The maze needs more open paths right now, so leave at least one open from your room.";
-  buildCompass(dir, around);
-  initDesign();
-  $("build").hidden = false;
-  scrollTo(0, 0);
-  $("rname").focus({ preventScroll: true });
-}
-
-function swatch(key) {
-  const s = svg("svg", { width: 28, height: 18, viewBox: "0 0 28 18", "aria-hidden": "true" },
-    svg("defs", {}, brickPattern("sw-" + key, WALLS[key], 0.6)),
-    svg("rect", { width: 28, height: 18, fill: `url(#sw-${key})` }));
-  return s;
-}
-function group(name, title, options, withSwatch, onPick) {
-  const box = document.createElement("div"); box.className = "group";
-  const t = document.createElement("span"); t.textContent = title; box.append(t);
-  Object.entries(options).forEach(([key, info]) => {
-    const label = document.createElement("label"); label.className = "chip";
-    const r = document.createElement("input");
-    r.type = "radio"; r.name = name; r.value = key; r.checked = key === DEFAULT_STYLE[name];
-    r.onchange = () => { updatePreview(); showPickers(); if (onPick) onPick(key); };
-    label.append(r);
-    if (withSwatch) label.append(swatch(key));
-    label.append(typeof info === "string" ? info : info.label);
-    box.append(label);
-  });
-  return box;
-}
-// Decorations are tick-boxes, up to MAX_DECOR of them
-function decorGroup() {
-  const box = document.createElement("div"); box.className = "group";
-  const t = document.createElement("span"); t.textContent = "Decorations (choose up to " + MAX_DECOR + ")"; box.append(t);
-  const boxes = [];
-  const limit = () => { const n = boxes.filter(b => b.checked).length; boxes.forEach(b => { b.disabled = !b.checked && n >= MAX_DECOR; }); };
-  for (const [key, label] of Object.entries(DECOR)) {
-    const l = document.createElement("label"); l.className = "chip";
-    const c = document.createElement("input"); c.type = "checkbox"; c.name = "decor"; c.value = key;
-    c.onchange = () => { limit(); updatePreview(); };
-    boxes.push(c); l.append(c, label); box.append(l);
-  }
-  return box;
-}
-function readStyle() {
-  const pick = n => (document.querySelector(`input[name="${n}"]:checked`) || {}).value;
-  const decor = [...document.querySelectorAll('input[name="decor"]:checked')].map(c => c.value);
-  const floor = pick("floor"), wallpaper = pick("wallpaper");
-  return cleanStyle({ wall: pick("wall"), floor, light: pick("light"), feature: pick("feature"), decor, picture: readPicture(),
-    wallpaper, paper: pickers.paper.get(), tileA: floor === "tiles" ? pickers.tileA.get() : "", tileB: floor === "tiles" ? pickers.tileB.get() : "",
+@@ -608,12 +601,12 @@ <h2 id="buildTitle">Build the room to the north</h2>
+const floor = pick("floor"), wallpaper = pick("wallpaper");
+return cleanStyle({ wall: pick("wall"), floor, light: pick("light"), feature: pick("feature"), decor, picture: readPicture(),
+wallpaper, paper: pickers.paper.get(), tileA: floor === "tiles" ? pickers.tileA.get() : "", tileB: floor === "tiles" ? pickers.tileB.get() : "",
+    music: pick("music"), puzzle: pick("puzzle") });
     music: pick("music") });
 }
 // The preview is a real 3D copy of the room when 3D works, otherwise the flat picture
 function updatePreview() {
-  const style = readStyle();
+const style = readStyle();
+  if (previewView) previewView.setRoom({ exits: { south: "preview" }, exitNames: {}, style }, { puzzle: style.puzzle });
   if (previewView) previewView.setRoom({ exits: { south: "preview" }, exitNames: {}, style }, {});
-  else renderScene($("previewScene"), style, "p");
+else renderScene($("previewScene"), style, "p");
 }
 let previewTimer = null;
-const schedulePreview = () => { clearTimeout(previewTimer); previewTimer = setTimeout(updatePreview, 200); };
-
-// ---- the 10 x 10 pixel picture editor ----
-let pixels = new Array(100).fill(0), brush = 1, painting = false, cells = [], swatches = [];
-const readPicture = () => pixels.every(p => p === 0) ? "" : pixels.map(p => p.toString(16)).join("");
-function paintCell(i) {
-  if (pixels[i] === brush) return;
-  pixels[i] = brush; drawPicture(); schedulePreview();
-}
-function drawPicture() {
-  cells.forEach((c, i) => {
-    c.style.background = PICTURE_COLORS[pixels[i]];
-    c.setAttribute("aria-label", `Row ${Math.floor(i / 10) + 1}, column ${i % 10 + 1}, ${COLOR_NAMES[pixels[i]]}`);
-  });
-}
-function initPicture() {
-  pixels = new Array(100).fill(0); brush = 1; painting = false;
-  const grid = $("picGrid");
-  if (!cells.length) {
-    for (let i = 0; i < 100; i++) {
-      const b = document.createElement("button");
-      b.type = "button"; b.className = "px"; b.dataset.i = i; b.tabIndex = i === 0 ? 0 : -1;
-      b.onclick = () => paintCell(i);   // keyboard: Enter or Space paints the focused pixel
-      cells.push(b); grid.append(b);
-    }
-    grid.addEventListener("pointerdown", e => {
-      const c = e.target.closest(".px"); if (!c) return;
-      e.preventDefault(); painting = true; paintCell(+c.dataset.i);
-    });
-    grid.addEventListener("pointermove", e => {
-      if (!painting) return;
-      const c = document.elementFromPoint(e.clientX, e.clientY);
-      if (c && c.classList.contains("px")) paintCell(+c.dataset.i);
-    });
-    addEventListener("pointerup", () => { painting = false; });
-    addEventListener("pointercancel", () => { painting = false; });
-    grid.addEventListener("keydown", e => {   // arrow keys move between pixels
-      const i = +e.target.dataset.i, step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -10, ArrowDown: 10 }[e.key];
-      if (step === undefined || isNaN(i)) return;
-      e.preventDefault(); e.stopPropagation();
-      const j = i + step;
-      if (j < 0 || j > 99 || (step === 1 && i % 10 === 9) || (step === -1 && i % 10 === 0)) return;
-      cells[i].tabIndex = -1; cells[j].tabIndex = 0; cells[j].focus();
-    });
-    PICTURE_COLORS.forEach((col, k) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.className = "sw"; b.style.background = col; b.title = COLOR_NAMES[k]; b.setAttribute("aria-label", COLOR_NAMES[k]);
-      b.onclick = () => { brush = k; swatches.forEach((s, j) => s.setAttribute("aria-pressed", j === k)); };
-      swatches.push(b); $("picPalette").append(b);
-    });
-    $("picFill").onclick = () => { pixels.fill(brush); drawPicture(); schedulePreview(); };
-    $("picClear").onclick = () => { pixels.fill(0); drawPicture(); schedulePreview(); };
-  }
-  swatches.forEach((s, j) => s.setAttribute("aria-pressed", j === brush));
-  drawPicture();
-}
-
-// A row of preset colours plus a custom colour box
-function colorPicker(title, initial) {
-  const wrap = document.createElement("div"); wrap.className = "cpicker";
-  const t = document.createElement("span"); t.textContent = title; wrap.append(t);
-  const row = document.createElement("div"); row.className = "cprow"; wrap.append(row);
-  let value = initial;
-  const input = document.createElement("input"); input.type = "color"; input.value = initial; input.setAttribute("aria-label", title + ": choose any colour");
-  const sw = PRESET_COLORS.map(col => {
-    const b = document.createElement("button"); b.type = "button"; b.className = "sw"; b.style.background = col; b.title = col; b.setAttribute("aria-label", title + " " + col);
-    b.onclick = () => set(col, true); row.append(b); return b;
-  });
-  function set(v, notify) { value = v; input.value = v; sw.forEach((b, i) => b.setAttribute("aria-pressed", PRESET_COLORS[i] === v)); if (notify) schedulePreview(); }
-  input.oninput = () => set(input.value, true);
-  row.append(input); set(initial, false);
-  return { el: wrap, get: () => value, set };
-}
-const pickers = {};
-function showPickers() {   // only show the colour choosers that matter for what's selected
-  const sel = n => (document.querySelector(`input[name="${n}"]:checked`) || {}).value;
-  if (pickers.paper) pickers.paper.el.hidden = !sel("wallpaper") || sel("wallpaper") === "none";
-  if (pickers.tileA) pickers.tileA.el.hidden = pickers.tileB.el.hidden = sel("floor") !== "tiles";
-}
-
-function initDesign() {
-  initPicture();
-  pickers.paper = colorPicker("Wallpaper colour", "#d9c9a8");
-  pickers.tileA = colorPicker("Tile colour 1", "#f4ecd8");
-  pickers.tileB = colorPicker("Tile colour 2", "#3a3f44");
-  $("designGroups").replaceChildren(
-    group("wall", "Walls", WALLS, true), group("wallpaper", "Wallpaper", WALLPAPERS), pickers.paper.el,
-    group("floor", "Floor", FLOORS), pickers.tileA.el, pickers.tileB.el, group("light", "Lighting", LIGHTS),
-    group("feature", "In the middle of the room", FEATURES), decorGroup(),
-    group("music", "Music for this room (click one to hear it)", MUSIC, false, key => { if (audio) { audio.unlock(); audio.setMusic(key); } }));
-  showPickers();
-  if (previewView) previewView.setActive(true);
-  updatePreview();
-}
-
-$("cancel").onclick = () => {
-  document.body.classList.remove("building");
-  $("build").hidden = true; if (previewView) previewView.setActive(false); if (view) { view.setActive(true); view.cancelUnbuilt(); }
-  if (audio) audio.setMusic(current.style.music || "none");   // back to this room's own music
-};
-let saving = false;
-$("build").onsubmit = async e => {
-  e.preventDefault();
-  if (saving) return;
-  const openExits = readExits();
-  if (!deadEndOk && !openExits.length) { $("err").textContent = "Leave at least one path open so the maze can keep growing."; return; }
-  const fromDir = buildDir, btn = $("build").querySelector('[type="submit"]');
-  const busy = on => {
-    saving = on; btn.disabled = $("cancel").disabled = on;
-    btn.textContent = on ? "\u231B Building\u2026" : "Build room";
-    document.body.classList.toggle("saving", on);
-  };
-  busy(true); $("err").textContent = "";
-  try {
-    const { room } = await api("/api/rooms", { fromId: current.id, direction: fromDir,
-      name: $("rname").value, description: $("rdesc").value, style: readStyle(), openExits, length: Number($("rlen").value) });
-    await go(room.id, { enterFrom: OPPOSITE[fromDir] });
-  } catch (err) { $("err").textContent = err.message; }
-  busy(false);
-};
-
-const any = list => list[Math.floor(Math.random() * list.length)];
-$("random").onclick = () => {
-  const place = any(["Hall", "Library", "Grotto", "Kitchen", "Vault", "Den", "Chapel", "Workshop"]);
-  const mood = any(["Whispering", "Forgotten", "Golden", "Sleepy", "Crooked", "Frosty", "Hidden", "Merry"]);
-  $("rname").value = "The " + mood + " " + place;
-  $("rdesc").value = any(["Someone left in a hurry.", "It smells faintly of toast.", "You hear water dripping nearby.", "The dust here has not been disturbed for years."]);
-  for (const n of ["wall", "wallpaper", "floor", "light", "feature", "music"]) any([...document.querySelectorAll(`input[name="${n}"]`)]).checked = true;
-  const boxes = [...document.querySelectorAll('input[name="decor"]')];
-  boxes.forEach(c => { c.checked = false; });
+@@ -706,7 +699,6 @@ <h2 id="buildTitle">Build the room to the north</h2>
+group("wall", "Walls", WALLS, true), group("wallpaper", "Wallpaper", WALLPAPERS), pickers.paper.el,
+group("floor", "Floor", FLOORS), pickers.tileA.el, pickers.tileB.el, group("light", "Lighting", LIGHTS),
+group("feature", "In the middle of the room", FEATURES), decorGroup(),
+    group("puzzle", "Puzzle to unlock the doors (Hidden key and Keypad need 3 pieces of furniture; rugs and banners don't count)", PUZZLES),
+group("music", "Music for this room (click one to hear it)", MUSIC, false, key => { if (audio) { audio.unlock(); audio.setMusic(key); } }));
+showPickers();
+if (previewView) previewView.setActive(true);
+@@ -724,8 +716,6 @@ <h2 id="buildTitle">Build the room to the north</h2>
+if (saving) return;
+const openExits = readExits();
+if (!deadEndOk && !openExits.length) { $("err").textContent = "Leave at least one path open so the maze can keep growing."; return; }
+  const look = readStyle();
+  if (needsFurniture(look.puzzle) && furnitureCount(look) < MAX_DECOR) { $("err").textContent = "Choose 3 pieces of furniture under Decorations for this puzzle (rugs and banners don't count)."; return; }
+const fromDir = buildDir, btn = $("build").querySelector('[type="submit"]');
+const busy = on => {
+saving = on; btn.disabled = $("cancel").disabled = on;
+@@ -750,8 +740,7 @@ <h2 id="buildTitle">Build the room to the north</h2>
+for (const n of ["wall", "wallpaper", "floor", "light", "feature", "music"]) any([...document.querySelectorAll(`input[name="${n}"]`)]).checked = true;
+const boxes = [...document.querySelectorAll('input[name="decor"]')];
+boxes.forEach(c => { c.checked = false; });
+  const pool = needsFurniture(readStyle().puzzle) ? boxes.filter(c => c.value !== "rug" && c.value !== "banners") : [...boxes];
+  for (let i = 0; i < 3 && pool.length; i++) pool.splice(Math.floor(Math.random() * pool.length), 1)[0].checked = true;
   for (let i = 0; i < 3; i++) any(boxes).checked = true;
-  for (const p of Object.values(pickers)) p.set(any(PRESET_COLORS));
-  const ink = 1 + Math.floor(Math.random() * 15);   // a mirrored pattern looks more like a picture
-  for (let y = 0; y < 10; y++) for (let x = 0; x < 5; x++) pixels[y * 10 + x] = pixels[y * 10 + 9 - x] = Math.random() < 0.4 ? ink : 0;
-  const paths = [...$("cpick").querySelectorAll(".cp:not(:disabled)")];
-  const keepOpen = paths.length ? any(paths) : null;
-  for (const p of paths) if (p !== keepOpen && Math.random() < 0.5) p.click();
-  drawPicture(); showPickers(); boxes[0].onchange();
-  if (audio) { audio.unlock(); audio.setMusic(readStyle().music); }
-};
-
-$("fullBtn").hidden = !document.fullscreenEnabled;
-$("fullBtn").onclick = () => { $("fullBtn").blur(); $("stage").requestFullscreen().catch(() => {}); };
-
-async function start() {
-  const { id } = await api("/api/start");
-  go(id);
-}
-window.addEventListener("popstate", () => { const id = location.hash.slice(1); id ? go(id) : start(); });
-
-// ---- sound: footsteps, pickups and the music chosen for each room (see music.js) -----------
-let audio = null;
-try {
-  const { createAudio } = await import("/music.js");
-  audio = createAudio();
-  $("sfxOn").checked = audio.prefs.sfx; $("musicOn").checked = audio.prefs.music; $("audiobar").hidden = false;
-  $("sfxOn").onchange = () => audio.setPrefs({ sfx: $("sfxOn").checked });
-  $("musicOn").onchange = () => audio.setPrefs({ music: $("musicOn").checked });
-  // browsers only allow sound once the visitor has clicked or pressed a key
-  for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => audio.unlock(), { passive: true });
-} catch (err) { console.warn("Sound unavailable.", err); }
-
+for (const p of Object.values(pickers)) p.set(any(PRESET_COLORS));
+const ink = 1 + Math.floor(Math.random() * 15);   // a mirrored pattern looks more like a picture
+for (let y = 0; y < 10; y++) for (let x = 0; x < 5; x++) pixels[y * 10 + x] = pixels[y * 10 + 9 - x] = Math.random() < 0.4 ? ink : 0;
+@@ -786,7 +775,7 @@ <h2 id="buildTitle">Build the room to the north</h2>
 // ---- the quest: find the axe, then the bow, then the key -----------------------------------
 // Each visitor has their own quest, kept in this browser. Every item is hidden exactly QUEST_DISTANCE squares
 // (rooms) away: the first from the entrance, the next ones from wherever you picked up the last.
+const ITEMS = [{ key: "axe", icon: "\u{1FA93}", label: "Axe" }, { key: "bow", icon: "\u{1F3F9}", label: "Bow" }, { key: "key", icon: "\u{1F5DD}\uFE0F", label: "Staircase Key" }];
 const ITEMS = [{ key: "axe", icon: "\u{1FA93}", label: "Axe" }, { key: "bow", icon: "\u{1F3F9}", label: "Bow" }, { key: "key", icon: "\u{1F5DD}\uFE0F", label: "Key" }];
 const QUEST_DISTANCE = 10;
 const DIRECTION_NAMES = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"];
 function saveQuest() { try { localStorage.setItem("maze-quest", JSON.stringify(quest)); } catch {} }
-// Keeps the item in a room that exists, as near QUEST_DISTANCE away as the maze allows.
-async function ensureTarget() {
-  if (questDone()) return;
-  const { spots } = await api("/api/spots"), t = quest.target;
-  if (t && spots.some(s => s.x === t.x && s.y === t.y)) return;
-  const others = spots.filter(s => s.x !== current.x || s.y !== current.y);
-  const off = s => Math.abs(Math.abs(s.x - current.x) + Math.abs(s.y - current.y) - QUEST_DISTANCE);
-  const best = Math.min(...others.map(off)), near = others.filter(s => off(s) === best);
-  quest.target = near[Math.floor(Math.random() * near.length)] || null;
-  saveQuest();
+@@ -844,66 +833,6 @@ <h2 id="buildTitle">Build the room to the north</h2>
+if (view) { view.toast(msg, 6000); view.setUnlocked(questDone()); }
+updateQuestUI(); drawMap();
 }
-function loadQuest() {
-  try {
-    const q = JSON.parse(localStorage.getItem("maze-quest"));
-    if (q && Number.isInteger(q.stage) && q.stage >= 0 && q.stage <= ITEMS.length) return q;
-  } catch {}
-  return { stage: 0, target: null };
+// ---- room puzzles: solved rooms and used doorways are remembered in this browser ----
+let puzzles = { solved: {}, passed: {} }, foundCode = false, typed = "";
+function savePuzzles() { try { localStorage.setItem("maze-puzzles", JSON.stringify({ epoch, ...puzzles })); } catch {} }
+try { const s = JSON.parse(localStorage.getItem("maze-puzzles")); if (s && s.solved && s.passed) puzzles = s; } catch {}
+const doorPair = (a, b) => [a, b].sort().join("-");
+const puzzleId = () => current.style.run || current.id;
+function activePuzzle() {
+  const st = cleanStyle(current.style);
+  if (!view || puzzles.solved[puzzleId()] || (needsFurniture(st.puzzle) && !furnitureCount(st))) return "";
+  return st.puzzle === "none" ? "" : st.puzzle;
 }
-let quest = loadQuest();
-const questDone = () => quest.stage >= ITEMS.length;
-const itemCell = () => (!questDone() && quest.target && current) ? (current.cells || [current]).find(c => c.x === quest.target.x && c.y === quest.target.y) : null;
-const itemHere = () => itemCell() ? ITEMS[quest.stage].key : null;
-
-function updateQuestUI() {
-  $("questItems").replaceChildren(...ITEMS.map((it, i) => {
-    const li = document.createElement("li");
-    li.className = i < quest.stage ? "got" : i === quest.stage ? "now" : "";
-    li.textContent = it.icon + " " + it.label + (i < quest.stage ? " \u2713" : "");
-    return li;
-  }));
-  if (questDone()) {
-    $("questText").textContent = "You have all three items. The hatches above the spiral staircases are unsealed.";
-    $("questArrow").style.display = "none"; return;
+function puzzleOpts() {
+  const puzzle = activePuzzle(), locked = [];
+  if (puzzle) for (const c of current.cells || [current])
+    for (const [d, t] of Object.entries(c.exits)) if (t && !puzzles.passed[doorPair(c.id, t)]) locked.push(c.id + ":" + d);
+  return { puzzle, locked };
+}
+function hash() { let h = 7; for (const ch of puzzleId()) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; }
+const code = () => String(1000 + hash() % 9000);
+function solve(msg) {
+  puzzles.solved[puzzleId()] = 1; savePuzzles();
+  view.unlockDoors(); view.toast(msg, 5000); if (audio) audio.chime();
+  $("puzzle").hidden = true;
+}
+function searchFurniture(i) {
+  const p = activePuzzle(); if (!p || !needsFurniture(p)) return;
+  if (i !== hash() % furnitureCount(cleanStyle(current.style))) { view.toast("Nothing hidden here."); return; }
+  if (p === "key") return solve("You found a small brass key! The doors unlock.");
+  foundCode = true; view.toast("You found a note: the code is " + code() + ".", 6000); showPuzzle(true);
+}
+function makeButton(text, onclick) {
+  const b = document.createElement("button"); b.type = "button"; b.className = "btn small"; b.textContent = text; b.onclick = onclick; return b;
+}
+function showPuzzle(keep) {
+  if (!keep) { foundCode = false; typed = ""; }
+  let box = $("puzzle");
+  if (!box) {
+    box = document.createElement("div"); box.id = "puzzle";
+    box.style.cssText = "position:absolute;left:.5rem;top:.5rem;max-width:14rem;padding:.5rem .7rem;background:var(--paper);border:2px solid var(--amber);border-radius:4px;font-size:.85rem;line-height:1.4";
+    $("stage").prepend(box); $("stage").setAttribute("role", "group");
   }
-  if (!quest.target) return;
-  $("questArrow").style.display = "";
-  const dx = quest.target.x - current.x, dy = quest.target.y - current.y, name = ITEMS[quest.stage].label.toLowerCase();
-  if (!dx && !dy) { $("questText").textContent = "The " + name + " is in this room!"; $("questArrow").style.display = "none"; return; }
-  const angle = Math.atan2(dx, dy) * 180 / Math.PI;     // 0 = north, 90 = east
-  $("questArrow").style.transform = `rotate(${angle}deg)`;
-  const dir = DIRECTION_NAMES[(Math.round(angle / 45) + 8) % 8], n = Math.abs(dx) + Math.abs(dy);
-  $("questText").textContent = `Find the ${name}: ${n} square${n === 1 ? "" : "s"} away, to the ${dir}.`;
+  const p = activePuzzle(); box.hidden = !p; if (!p) return;
+  const text = document.createElement("div");
+  text.textContent = p === "key" ? "Locked! A key is hidden in the furniture. Click a piece to search it (or stand beside it and press E)."
+    : p === "block" ? "Locked! Push the block onto the red button."
+    : foundCode ? "The note says " + code() + "." : "Locked! Search the furniture for the code (click it, or press E beside it).";
+  box.replaceChildren(text);
+  if (p === "block") box.append(makeButton("Reset block", e => { e.target.blur(); view.resetBlock(); }));
+  if (p !== "keypad") return;
+  const pad = document.createElement("details"), sum = document.createElement("summary"), screen = document.createElement("output"), keys = document.createElement("div");
+  sum.textContent = "Keypad"; pad.open = foundCode; keys.style.cssText = "display:grid;grid-template-columns:repeat(3,2.6rem);gap:.2rem";
+  const draw = () => { screen.textContent = typed.padEnd(4, "-"); };
+  for (const k of ["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0"]) keys.append(makeButton(k, () => {
+    typed = k === "C" ? "" : (typed + k).slice(0, 4); draw();
+    if (typed === code()) solve("Beep! Code accepted. The doors unlock.");
+    else if (typed.length === 4) { typed = ""; screen.textContent = "Wrong"; if (audio) audio.clunk(); }
+  }));
+  draw(); pad.append(sum, screen, keys); box.append(pad);
 }
-async function collectItem() {
-  const found = ITEMS[quest.stage]; if (!found) return;
-  quest = { stage: quest.stage + 1, target: null }; saveQuest();
-  await ensureTarget().catch(() => {});   // the next item is hidden 10 squares from here
-  const msg = questDone() ? `You found the ${found.label.toLowerCase()}! You have all three items: the hatches above the spiral staircases are now unsealed.`
-    : `You found the ${found.label.toLowerCase()}! Now find the ${ITEMS[quest.stage].label.toLowerCase()}.`;
-  $("questMsg").textContent = msg;
-  if (audio) audio.chime();
-  if (view) { view.toast(msg, 6000); view.setUnlocked(questDone()); }
-  updateQuestUI(); drawMap();
-}
+
 // ---- 3D view (falls back to the flat picture and buttons if anything goes wrong) ------------
 const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let view = null, previewView = null;
-
-// ---- enemies: orcs once you have the axe, bats as well once you have the bow (see enemies.js) ----
-const ORC_CHANCE = 0.5, BAT_CHANCE = 0.5;   // how often each appears when you enter a room
-let lastPlace = null;
-function spawnEnemies() {
-  const place = current.style.run || current.id;   // a long corridor counts as one room
-  if (place === lastPlace) return;
-  lastPlace = place;
-  if ((current.cells || [current]).some(c => c.x === 0 && c.y === 0)) return;   // the entrance is always safe
-  const test = new URLSearchParams(location.search).get("test");   // ?test=orcs or ?test=bats, for trying it out
-  const stage = test === "bats" ? 2 : test === "orcs" ? 1 : quest.stage;
-  const some = max => 1 + Math.floor(Math.random() * max);
-  const orcs = stage >= 1 && Math.random() < ORC_CHANCE ? some(2) : 0;
-  const bats = stage >= 2 && Math.random() < BAT_CHANCE ? some(3) : 0;
-  if (!orcs && !bats) return;
-  view.startBattle({ orcs, bats,
-    onHit: () => { if (audio) audio.clunk(); },
-    onWin: () => { view.toast("Room cleared! The way is open."); if (audio) audio.chime(); },
-    onLose: async () => { view.toast("You were knocked out and carried back to the entrance.", 6000); const { id } = await api("/api/start"); go(id); },
-  });
-  view.toast(orcs && bats ? "Orcs and bats!" : orcs ? "Orcs!" : "Bats!");
-}
-try {
-  const { RoomView } = await import("/room3d.js");
-  if (RoomView.supported()) {
-    view = new RoomView($("stage"), {
-      walls: WALLS, lights: LIGHTS, models: MODELS, pictureColors: PICTURE_COLORS,
-      onItem: () => collectItem(),
-      onStep: surface => { if (audio) audio.step(surface); },
-      onSealed: () => { if (audio) audio.clunk(); },
-      onSurface: () => import("/surface.js").then(m => m.openSurface(view, audio)),
-      onExit: (dir, id) => go(id, { enterFrom: OPPOSITE[dir] }),
-      onUnbuilt: (dir, id) => {
-        const c = (current.cells || []).find(c => c.id === id);
-        if (c && id !== current.id) { current = { ...c, cells: current.cells }; preview = c.preview; }
-        openBuilder(dir);
-      },
-    });
-    $("stage").hidden = false; $("scene").style.display = "none"; $("hint").hidden = false; document.body.classList.add("has3d");
-    // a second, non-interactive copy of the room for the build form's live preview
-    view.setUnlocked(questDone());
-    previewView = new RoomView($("previewStage"), { walls: WALLS, lights: LIGHTS, models: MODELS, pictureColors: PICTURE_COLORS, preview: true });
-    previewView.setActive(false);
-    $("previewStage").hidden = false; $("previewScene").style.display = "none";
-  }
-} catch (err) { console.warn("3D view unavailable, using the flat view.", err); }
-
-// CC BY asks us to credit the makers of any models we show
-const credited = MODELS.filter(m => m.credit);
-if (credited.length) {
-  $("creditList").replaceChildren(...credited.map(m => {
-    const li = document.createElement("li"), a = document.createElement("a");
-    a.href = m.credit.url; a.textContent = "\u201C" + m.credit.title + "\u201D"; a.rel = "noopener";
-    li.append(a, " by " + m.credit.author); return li;
-  }));
-  $("credits").hidden = false;
-}
-
-location.hash.slice(1) ? go(location.hash.slice(1)) : start();
-</script>
-</body>
-</html>
+@@ -913,8 +842,6 @@ <h2 id="buildTitle">Build the room to the north</h2>
+view = new RoomView($("stage"), {
+walls: WALLS, lights: LIGHTS, models: MODELS, pictureColors: PICTURE_COLORS,
+onItem: () => collectItem(),
+      onSearch: i => searchFurniture(i),
+      onPressed: () => solve("Click! The button goes down and the doors unlock."),
+onStep: surface => { if (audio) audio.step(surface); },
+onSealed: () => { if (audio) audio.clunk(); },
+onSurface: () => import("/surface.js").then(m => m.openSurface(view, audio)),
