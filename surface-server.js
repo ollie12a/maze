@@ -45,6 +45,12 @@ module.exports = function (app) {
         const other = squares[(x + dx) + "," + (y + dy)];
         clean[d] = other ? other[back] : TYPES.includes(sides[d]) ? sides[d] : "open";
       }
+      // a new sea may not cover anything that's already built
+      for (const [d, [dx, dy]] of Object.entries(DIRS)) {
+        if (clean[d] !== "sea" || squares[(x + dx) + "," + (y + dy)]) continue;
+        for (let out = 1; out <= 10; out++) for (let across = -4; across <= 5; across++)
+          if (squares[(x + dx * out + dy * across) + "," + (y + dy * out + dx * across)]) return fail("A sea there would flood something already built. Choose another side.");
+      }
       if (!noneTrapped({ ...squares, [pos]: clean })) return fail("That would wall someone in. Leave more sides open.");
       const recent = (builds.get(req.ip) || []).filter(t => Date.now() - t < 3600e3);
       if (recent.length >= 20) return res.status(429).json({ error: "You've built a lot this hour. Try again later." });
