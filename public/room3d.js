@@ -861,7 +861,7 @@ export class RoomView {
     this.mode = "surface"; this.speed = 0;
     this.fadeOut().then(() => {
       if (this.mode !== "surface") return;
-      this.surfaceOn = true; this.surfaceUI.style.display = "flex"; this.fadeIn();
+      this.surfaceOn = true;
       if (this.onSurface) this.onSurface();
     });
   }
