@@ -3,7 +3,16 @@ import * as THREE from "three";
 
 const CELL = 10, R = 5, SPEED = 4.5, DROP = 60;
 const DIRS = { n: [0, 1], e: [1, 0], s: [0, -1], w: [-1, 0] };
-const storm = (x, y) => (((x * 73856093) ^ (y * 19349663)) >>> 0) % 7 === 3; // same as sky-server.js
+// Lets the server know which clouds are yours, without any sign-in
+export function builder() {
+  let id = "";
+  try { id = localStorage.getItem("maze-builder") || ""; } catch {}
+  if (!id) {
+    id = builder.id || (builder.id = Math.random().toString(36).slice(2) + Date.now().toString(36));
+    try { localStorage.setItem("maze-builder", id); } catch {}
+  }
+  return id;
+}
 const rand = i => { const v = Math.sin(i * 127.1) * 43758.5453; return v - Math.floor(v); };
 
 // ---- sounds, made in the browser ----
@@ -82,7 +91,7 @@ export function openSky(view, audio, from, landed) {
   scene.background = new THREE.Color(0x6fc3ff); scene.fog = new THREE.Fog(0xbfe4ff, 60, 260);
   scene.add(new THREE.HemisphereLight(0xffffff, 0x8fb0d8, 2.2));
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
-  const hero = view.hero.root.clone(); hero.visible = true; scene.add(hero);
+  const hero = view.hero.root.clone(); hero.visible = true; hero.rotation.set(0, 0, 0); scene.add(hero);
   const [legL, legR, armL, armR] = hero.children[0].children.slice(-4);
   const mat = (color, extra) => new THREE.MeshLambertMaterial({ color, ...extra });
   const white = mat(0xffffff, { emissive: 0x555a66 }), grey = mat(0x444a58), red = mat(0xe8483f), wood = mat(0x8a5a32);
@@ -103,7 +112,7 @@ export function openSky(view, audio, from, landed) {
     return g;
   }
 
-  let sky = { clouds: {} }, squares = {}, world = null, land = null, storms = [];
+  let sky = { clouds: {}, storms: {} }, squares = {}, world = null, land = null, storms = [];
   const pos = { x: from.x * CELL, z: -from.y * CELL };
   const here = () => [Math.round(pos.x / CELL), Math.round(-pos.z / CELL)];
   const nearest = () => { // the cloud you're standing on, if any
@@ -145,7 +154,7 @@ export function openSky(view, audio, from, landed) {
       }
     }
     const [cx, cy] = here();
-    for (let x = cx - 8; x <= cx + 8; x++) for (let y = cy - 8; y <= cy + 8; y++) if (storm(x, y) && !sky.clouds[x + "," + y]) {
+    for (let x = cx - 8; x <= cx + 8; x++) for (let y = cy - 8; y <= cy + 8; y++) if (sky.storms[x + "," + y]) {
       const g = new THREE.Group(); g.position.y = 1.5; world.add(g);
       cloud(g, x * CELL, -y * CELL, grey);
       const bolt = put(g, new THREE.ConeGeometry(0.35, 5, 3), new THREE.MeshBasicMaterial({ color: 0xfff27a }), x * CELL, -4.5, -y * CELL + R);
@@ -164,7 +173,7 @@ export function openSky(view, audio, from, landed) {
       if (c) {
         for (const d of c.links) add("line", { x1: px, y1: py, x2: px + DIRS[d][0] * C * 2, y2: py - DIRS[d][1] * C * 2, stroke: "#f59a2c", "stroke-width": 3 });
         add("circle", { cx: px, cy: py, r: 7, fill: c.chute ? "#e8483f" : "#fff" });
-      } else if (storm(x, y)) add("circle", { cx: px, cy: py, r: 6, fill: "#444a58" });
+      } else if (sky.storms[x + "," + y]) add("circle", { cx: px, cy: py, r: 6, fill: "#444a58" });
     }
     add("circle", { cx: 0, cy: 0, r: 3, fill: "#b8730c" });
     svgMap.replaceChildren(...out);
@@ -184,19 +193,19 @@ export function openSky(view, audio, from, landed) {
       const c = nearest();
       if (!c) return void (msg.textContent = "Stand on a cloud first.");
       try {
-        const res = await fetch("/api/sky", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type, x: c.x, y: c.y, d: side.value }) });
+        const res = await fetch("/api/sky", { method: "POST", headers: { "Content-Type": "application/json", "x-builder": builder() }, body: JSON.stringify({ type, x: c.x, y: c.y, d: side.value }) });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error);
         sky = data; msg.textContent = ""; draw(); sound.note(500, 1200, 0.6);
       } catch (e) { msg.textContent = e.message || "Couldn't save."; }
     };
   }
-  msg.style.cssText = "background:#fff;border-radius:2px;padding:0 .4rem";
+  msg.style.cssText = "background:#fff;border-radius:2px";
   ui.append(msg); view.container.append(ui);
   const title = document.getElementById("mapTitle"), oldTitle = title.textContent;
   title.textContent = "Your map (sky)";
 
-  const get = url => fetch(url).then(r => r.json());
+  const get = url => fetch(url, { headers: { "x-builder": builder() } }).then(r => r.json());
   Promise.all([get("/api/sky"), get("/api/surface")]).then(([s, f]) => {
     sky = s; squares = f.squares || {};
     land = landBelow(squares, from.x, from.y); scene.add(land); draw(); view.fadeIn();
@@ -204,7 +213,7 @@ export function openSky(view, audio, from, landed) {
 
   const KEYS = { arrowup: "n", w: "n", arrowdown: "s", s: "s", arrowleft: "w", a: "w", arrowright: "e", d: "e" };
   const held = new Set(), canvas = view.renderer.domElement, ray = new THREE.Raycaster(), flat = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  let target = null, stride = 0, facing = 0, t = 0, last = performance.now(), cell = "", armed = false, fall = -1, rumble = 0, done = false;
+  let target = null, stride = 0, facing = 0, t = 0, last = performance.now(), cell = "", armed = false, fall = -1, rumble = 0, arrive = matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0, done = false;
   const onKey = e => {
     const k = KEYS[e.key.toLowerCase()];
     if (e.target.tagName === "SELECT" || e.key === "Escape") return e.stopImmediatePropagation();
@@ -237,7 +246,12 @@ export function openSky(view, audio, from, landed) {
     }
     const len = Math.hypot(mx, mz);
     let walked = 0, y = height(pos) || 0;
-    if (fall >= 0) { // floating down under the parachute
+    let drop = 0; // height still to go when arriving from a spring
+    if (arrive < 1) {
+      if (land) arrive = Math.min(1, arrive + dt / 2.4);
+      drop = 9 * (1 - arrive) ** 2; target = null;
+      if (arrive === 1) sound.puff(300, 0.5, 0.4);
+    } else if (fall >= 0) { // floating down under the parachute
       fall += dt / 4; y = -DROP * fall;
       if (fall >= 1 && !done) { const [x, z] = here(); close(); landed({ x, y: z }); return; }
     } else if (len && land) {
@@ -267,7 +281,9 @@ export function openSky(view, audio, from, landed) {
     if (cell !== here().join()) { cell = here().join(); if (land) draw(); }
     const swing = walked ? Math.sin(stride * 2.6) * 0.75 : 0;
     legL.rotation.x = swing; legR.rotation.x = -swing; armL.rotation.x = -swing; armR.rotation.x = swing;
-    hero.position.set(pos.x, y, pos.z); hero.rotation.y = facing;
+    hero.position.set(pos.x, y + drop, pos.z);
+    if (drop) { armL.rotation.z = -2.2; armR.rotation.z = 2.2; legL.rotation.x = 0.3; legR.rotation.x = -0.3; }
+    else armL.rotation.z = armR.rotation.z = 0; hero.rotation.set(0, facing, 0);
     camera.aspect = (view.container.clientWidth || 4) / (view.container.clientHeight || 3); camera.updateProjectionMatrix();
     camera.position.set(pos.x, y + 11, pos.z + 15); camera.lookAt(pos.x, y - 1, pos.z - 3);
     view.renderer.render(scene, camera);

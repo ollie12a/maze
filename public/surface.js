@@ -3,7 +3,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-import { openSky, skySound } from "/sky.js";
+import { openSky, skySound, builder } from "/sky.js";
 
 const CELL = 10, HALF = 5, SPEED = 4.5, VIEW = 3;
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
@@ -453,7 +453,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
     const [x, y] = here;
     if (seaCells.has(x + "," + y) || staircases.some(r => r.x === x && r.y === y)) return void (label.textContent = "A spring can't go here.");
     try {
-      const res = await fetch("/api/sky", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "spring", x, y }) });
+      const res = await fetch("/api/sky", { method: "POST", headers: { "Content-Type": "application/json", "x-builder": builder() }, body: JSON.stringify({ type: "spring", x, y }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       springList = data.springs; springReady = false; drawSprings();
@@ -593,7 +593,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
   loading.setAttribute("role", "status");
   track.style.cssText = "width:min(70%,20rem);height:.9rem;border:2px solid #e0a043;border-radius:2px;overflow:hidden";
   fill.style.cssText = "width:0;height:100%;background:#e0a043;transition:width .2s";
-  track.append(fill); loading.append("Climbing to the surface\u2026", track); view.container.append(loading);
+  track.append(fill); loading.append("Loading the surface\u2026", track); view.container.append(loading);
   const counted = [tracked(gotSquares), tracked(gotStairs), tracked(gotSprings)];
   const tick = setInterval(() => { fill.style.width = 100 * progress.done / progress.total + "%"; }, 100);
   Promise.race([Promise.all([...counted, loaded, villageLoaded]), new Promise(done => setTimeout(done, 8000))])
