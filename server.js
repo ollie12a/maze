@@ -434,7 +434,14 @@ app.delete("/api/admin/rooms/:id", requireAdmin, mutate(req => {
            changes: { upsert: touched, remove: doomed, meta: { removed: db.removed } } };
 }));
 
-app.get("/api/staircases", (_req, res) => res.json({ rooms: Object.values(db.rooms).filter(r => r.style && r.style.feature === "staircase").map(r => ({ id: r.id, x: r.x, y: r.y })) }));
+// A corridor saves the same look on all its squares, but only one of them holds the furnishings (see buildRun in room3d.js)
+function mainSquare(cells) {
+  const upright = cells.length > 1 && cells[0].x === cells[1].x;
+  return cells[upright ? cells.length - 1 : (cells.length - 1) >> 1];
+}
+app.get("/api/staircases", (_req, res) => res.json({ rooms: Object.values(db.rooms)
+  .filter(r => r.style && r.style.feature === "staircase" && mainSquare(corridorOf(r)) === r)
+  .map(r => ({ id: r.id, x: r.x, y: r.y })) }));
 require("./surface-server")(app);
 init()
   .then(() => app.listen(PORT, () => console.log(`Maze running on http://localhost:${PORT} (storage: ${store.kind})`)))
