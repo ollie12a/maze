@@ -52,6 +52,57 @@ export function skySound(prefs) {
   };
 }
 
+// The build menu under the view, laid out like the dungeon's: a compass whose buttons step through their choices.
+// spots = { n, e, s, w, c }, each { choices: [[value, text]], value } or { locked: text }. The first choice means "nothing".
+// onSave(values, spots) throws to show a message and keep the menu open.
+export function buildPanel({ title, hint, spots, only, onSave, onClose }) {
+  const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+  const names = { n: "North", w: "West", c: "Here", e: "East", s: "South" }, arrows = { n: "\u25B2", e: "\u25B6", s: "\u25BC", w: "\u25C0", c: "\u25CF" };
+  const values = {}, paint = {};
+  const grid = el("div", { className: "cpick" }), err = el("div", { className: "error" });
+  err.setAttribute("role", "alert");
+  for (const d in names) {
+    const spot = spots[d], text = el("span"), arrow = el("span", { className: "arr", textContent: arrows[d] });
+    const b = el("button", { type: "button", className: "cp" }, arrow, text);
+    b.style.gridArea = d;
+    values[d] = spot.value;
+    paint[d] = () => {
+      const found = spot.choices && spot.choices.find(c => c[0] === values[d]);
+      text.textContent = spot.locked || (d === "c" ? "" : names[d] + ": ") + found[1];
+      b.dataset.state = spot.locked ? "closed" : values[d] === spot.choices[0][0] ? "" : "open";
+      b.setAttribute("aria-label", names[d] + ": " + (spot.locked || found[1]));
+    };
+    b.disabled = !!spot.locked;
+    b.onclick = () => {
+      const list = spot.choices.map(c => c[0]);
+      values[d] = list[(list.indexOf(values[d]) + 1) % list.length];
+      // some things can only be placed once: clear it from the other sides
+      if (only && values[d] === only) for (const o in values) if (o !== d && values[o] === only) { values[o] = spots[o].choices[0][0]; paint[o](); }
+      paint[d](); err.textContent = "";
+    };
+    paint[d](); grid.append(b);
+  }
+  const save = el("button", { type: "submit", className: "btn", textContent: "Build" });
+  const cancel = el("button", { type: "button", className: "btn ghost", textContent: "Cancel" });
+  const form = el("form", {}, el("h2", { textContent: title }), el("p", { className: "legend", textContent: hint }), grid, err, el("div", { className: "actions" }, save, cancel));
+  const close = () => { if (form.isConnected) { form.remove(); if (onClose) onClose(); } };
+  cancel.onclick = close;
+  form.onsubmit = async e => {
+    e.preventDefault(); save.disabled = true; err.textContent = "";
+    try { await onSave(values); close(); } catch (x) { err.textContent = x.message || "Couldn't save."; }
+    save.disabled = false;
+  };
+  document.getElementById("build").after(form);
+  form.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" });
+  return { close, open: () => form.isConnected };
+}
+export async function post(url, body) {
+  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "x-builder": builder() }, body: JSON.stringify(body) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Couldn't save.");
+  return data;
+}
+
 // The world far below: a patchwork of fields, with whatever has been built on the surface
 function landBelow(squares, cx, cy) {
   const N = 64, P = 16, c = document.createElement("canvas"); c.width = c.height = N * P;
@@ -196,31 +247,39 @@ export function openSky(view, audio, from, landed) {
 
   const ui = document.createElement("div");
   ui.style.cssText = "position:absolute;left:8px;right:8px;top:8px;display:flex;flex-wrap:wrap;gap:6px;font:600 .9rem system-ui,sans-serif;color:#17324a";
-  const style = "background:#fff;color:#17324a;border:2px solid #17324a;border-radius:2px;padding:.3rem .5rem;font:inherit";
-  const msg = document.createElement("span"), side = document.createElement("select");
-  side.style.cssText = style;
-  for (const [d, name] of [["n", "North"], ["e", "East"], ["s", "South"], ["w", "West"]]) side.add(new Option(name, d));
-  ui.append(side);
-  for (const [type, text] of [["rainbow", "Build rainbow"], ["chute", "Place parachute"]]) {
-    const b = document.createElement("button"); b.type = "button"; b.textContent = text; b.style.cssText = style; ui.append(b);
-    b.onclick = async () => {
-      b.blur();
-      const c = nearest();
-      if (!c) return void (msg.textContent = "Stand on a cloud first.");
-      try {
-        const res = await fetch("/api/sky", { method: "POST", headers: { "Content-Type": "application/json", "x-builder": builder() }, body: JSON.stringify({ type, x: c.x, y: c.y, d: side.value }) });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error);
-        sky = data; msg.textContent = ""; draw(); sound.note(500, 1200, 0.6);
-      } catch (e) { msg.textContent = e.message || "Couldn't save."; }
-    };
-  }
-  // hide the building controls if the admin has turned sky building off
-  const controls = [...ui.children];
-  controls.forEach(c => { c.style.display = "none"; });
-  fetch("/api/settings").then(r => r.json()).then(d => { if (d.building.sky) controls.forEach(c => { c.style.display = ""; }); }).catch(() => {});
+  const msg = document.createElement("span"), build = document.createElement("button");
+  build.type = "button"; build.textContent = "Build here"; build.hidden = true;
+  build.style.cssText = "background:#fff;color:#17324a;border:2px solid #17324a;border-radius:2px;padding:.35rem .7rem;font:inherit;cursor:pointer";
+  let panel = null;
+  const building = () => panel && panel.open();
+  build.onclick = () => {
+    build.blur();
+    const c = nearest();
+    if (!c) return void (msg.textContent = "Stand on a cloud first.");
+    msg.textContent = "";
+    if (panel) panel.close();
+    const spots = { c: { locked: "This cloud" } };
+    let any = false;
+    for (const d in DIRS) {
+      const choices = [["", "nothing"]];
+      if (c.rainbowSides.includes(d)) choices.push(["rainbow", "rainbow"]);
+      if (c.chuteSides.includes(d)) choices.push(["chute", "parachute"]);
+      if (choices.length > 1) { spots[d] = { choices, value: "" }; any = true; }
+      else spots[d] = { locked: c.links.includes(d) ? "Rainbow here" : c.chute === d ? "Parachute here" : "Can't build" };
+    }
+    if (!any) return void (msg.textContent = "Nothing more can be built on this cloud.");
+    held.clear(); target = null;
+    panel = buildPanel({ title: "Build from this cloud", hint: "Click a direction to choose a rainbow or a parachute.", spots, only: "chute",
+      onSave: async values => {
+        // parachute first: it's the way down if a rainbow is refused
+        for (const [type, want] of [["chute", "chute"], ["rainbow", "rainbow"]]) for (const d in DIRS) if (values[d] === want) {
+          sky = await post("/api/sky", { type, x: c.x, y: c.y, d }); draw(); sound.note(500, 1200, 0.6);
+        }
+      } });
+  };
+  fetch("/api/settings").then(r => r.json()).then(d => { build.hidden = !d.building.sky; }).catch(() => {});
   msg.style.cssText = "background:#fff;border-radius:2px";
-  ui.append(msg); view.container.append(ui);
+  ui.append(build, msg); view.container.append(ui);
   const title = document.getElementById("mapTitle"), oldTitle = title.textContent;
   title.textContent = "Your map (sky)";
 
@@ -241,7 +300,7 @@ export function openSky(view, audio, from, landed) {
   let target = null, stride = 0, facing = 0, t = 0, last = performance.now(), cell = "", armed = false, fall = -1, rumble = 0, arrive = matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 0, done = false;
   const onKey = e => {
     const k = KEYS[e.key.toLowerCase()];
-    if (e.target.tagName === "SELECT" || e.key === "Escape") return e.stopImmediatePropagation();
+    if (e.target.closest?.("form") || building() || e.key === "Escape") return e.stopImmediatePropagation();
     if (!k || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault(); e.stopImmediatePropagation();
     if (e.type === "keydown") { held.add(k); target = null; } else held.delete(k);
@@ -255,7 +314,7 @@ export function openSky(view, audio, from, landed) {
   addEventListener("keydown", onKey, true); addEventListener("keyup", onKey, true); addEventListener("blur", onBlur);
   canvas.addEventListener("pointerdown", onDown);
   function close() {
-    done = true; clearInterval(watch); sound.stop(); ui.remove();
+    done = true; clearInterval(watch); sound.stop(); ui.remove(); if (panel) panel.close();
     removeEventListener("keydown", onKey, true); removeEventListener("keyup", onKey, true); removeEventListener("blur", onBlur);
     canvas.removeEventListener("pointerdown", onDown);
     title.textContent = oldTitle; svgMap.setAttribute("viewBox", oldBox); svgMap.replaceChildren(...oldNodes);
@@ -269,6 +328,7 @@ export function openSky(view, audio, from, landed) {
       mx = target.x - pos.x; mz = target.z - pos.z;
       if (Math.hypot(mx, mz) < 0.2) { mx = mz = 0; target = null; }
     }
+    if (building()) { mx = mz = 0; target = null; }
     const len = Math.hypot(mx, mz);
     let walked = 0, y = height(pos) || 0;
     let drop = 0; // height still to go when arriving from a spring
@@ -295,7 +355,8 @@ export function openSky(view, audio, from, landed) {
     if (c && c.chute && fall < 0) {
       const [dx, dy] = DIRS[c.chute], d = Math.hypot(pos.x - c.x * CELL - dx * (R - 1), pos.z + c.y * CELL + dy * (R - 1));
       if (d > 1.8) armed = true;
-      else if (armed && d < 1.1) { fall = 0; parachute(hero); sound.puff(1200, 1.2, 0.4, "bandpass"); sound.note(700, 200, 3.5, 0.08); }
+      else if (armed && d < 1.1 && c.wet) { armed = false; msg.textContent = "There's sea below, so it isn't safe to jump here."; }
+      else if (armed && d < 1.1) { if (panel) panel.close(); fall = 0; parachute(hero); sound.puff(1200, 1.2, 0.4, "bandpass"); sound.note(700, 200, 3.5, 0.08); }
     }
     sound.wind(t);
     rumble -= dt;

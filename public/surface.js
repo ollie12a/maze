@@ -3,7 +3,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-import { openSky, skySound, builder, showAddress } from "/sky.js";
+import { openSky, skySound, showAddress, buildPanel, post } from "/sky.js";
 
 const CELL = 10, HALF = 5, SPEED = 4.5, VIEW = 3;
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
@@ -295,7 +295,7 @@ function inland(x, y, d) {
   const [dx, dy] = DIRS[d], own = seaCells.has(x + "," + y), other = seaCells.has((x + dx) + "," + (y + dy));
   return own && other ? null : other ? -2.2 : own ? 2.2 : 0;
 }
-function drawMap(cx, cy, sx, sy) {
+function drawMap(cx, cy, springs) {
   const map = document.getElementById("map"), N = "http://www.w3.org/2000/svg", C = 24, out = [];
   const add = (tag, a) => { const e = document.createElementNS(N, tag); for (const k in a) e.setAttribute(k, a[k]); out.push(e); };
   map.setAttribute("viewBox", "-84 -84 168 168");
@@ -308,6 +308,11 @@ function drawMap(cx, cy, sx, sy) {
     if (sideAt(x, y, "e") !== "open") add("line", { x1: px + 12, y1: py - 12, x2: px + 12, y2: py + 12, stroke: MAPCOL[sideAt(x, y, "e")], "stroke-width": 5 });
   }
   for (const r of staircases) add("rect", { x: (r.x - cx) * C - 4, y: (cy - r.y) * C - 4, width: 8, height: 8, fill: "#333", stroke: "#f0c040", "stroke-width": 2 });
+  for (const k in springs) { // springs: a red-topped coil
+    const [x, y] = k.split(",").map(Number), px = (x - cx) * C, py = (cy - y) * C;
+    add("circle", { cx: px, cy: py, r: 8, fill: "#e8483f", stroke: "#fff", "stroke-width": 2 });
+    add("path", { d: `M${px - 4} ${py + 3}l8 -2l-8 -2l8 -2`, fill: "none", stroke: "#fff", "stroke-width": 1.5 });
+  }
   add("circle", { cx: 0, cy: 0, r: 5, fill: "#fff", stroke: "#b8730c", "stroke-width": 3 });
   map.replaceChildren(...out);
 }
@@ -414,19 +419,12 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
   const label = document.createElement("span"), buttonStyle = "background:#fff;color:#17324a;border:2px solid #17324a;border-radius:2px;padding:.35rem .7rem;font:inherit;cursor:pointer";
   label.style.cssText = "background:#17324a;color:#fff;padding:.35rem .7rem;border-radius:2px";
   ui.append(label); view.container.append(ui);
-  // building panel
-  const build = document.createElement("button"), panel = document.createElement("div"), msg = document.createElement("div");
+  // one button opens one menu under the view, for both the sides of a square and a spring
+  const build = document.createElement("button");
   build.type = "button"; build.textContent = "Build here"; build.style.cssText = buttonStyle;
   ui.append(build);
-  panel.style.cssText = "position:absolute;left:8px;bottom:8px;max-width:95%;display:none;flex-wrap:wrap;gap:.5rem;align-items:end;padding:.6rem;background:#fff;color:#17324a;border:2px solid #17324a;font:600 .85rem system-ui,sans-serif";
-  const picks = {};
-  for (const d in DIRS) {
-    const l = document.createElement("label"), s = document.createElement("select");
-    for (const k in CHOICES) s.add(new Option(CHOICES[k], k));
-    l.append(SIDE_NAMES[d] + " ", s); panel.append(l); picks[d] = s;
-  }
-  const save = document.createElement("button"); save.type = "button"; save.textContent = "Save"; save.style.cssText = buttonStyle;
-  panel.append(save, msg); view.container.append(panel);
+  let panel = null;
+  const building = () => panel && panel.open();
   const savedMap = document.getElementById("map"), oldNodes = [...savedMap.childNodes], oldBox = savedMap.getAttribute("viewBox");
   const title = document.getElementById("mapTitle"), legend = document.querySelector(".mapwrap > .legend");
   title.textContent = "Your map (surface)"; legend.hidden = true;
@@ -446,49 +444,40 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
       put(springs, disc, M.roof, wx, h + 1.15, wz, 0.9, 1.5, 0.9);
     }
   }
-  const addSpring = document.createElement("button");
-  addSpring.type = "button"; addSpring.textContent = "Build a spring"; addSpring.style.cssText = buttonStyle; ui.append(addSpring);
-  addSpring.onclick = async () => {
-    addSpring.blur();
-    const [x, y] = here;
-    if (seaCells.has(x + "," + y) || staircases.some(r => r.x === x && r.y === y)) return void (label.textContent = "A spring can't go here.");
-    try {
-      const res = await fetch("/api/sky", { method: "POST", headers: { "Content-Type": "application/json", "x-builder": builder() }, body: JSON.stringify({ type: "spring", x, y }) });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      springList = data.springs; springReady = false; drawSprings();
-    } catch (e) { label.textContent = e.message || "Couldn't save."; }
-  };
   const gotSprings = fetch("/api/sky").then(r => r.json()).then(d => { springList = d.springs || {}; cellKey = ""; }).catch(() => {});
   let canBuild = false; // the admin can turn building off
-  build.hidden = addSpring.hidden = true;
-  fetch("/api/settings").then(r => r.json()).then(d => {
-    canBuild = d.building.surface; addSpring.hidden = !canBuild; build.hidden = !canBuild || !!squares[here.join(",")]; cellKey = "";
-  }).catch(() => {});
+  build.hidden = true;
+  fetch("/api/settings").then(r => r.json()).then(d => { canBuild = d.building.surface; build.hidden = !canBuild; }).catch(() => {});
   build.onclick = () => {
-    panel.style.display = panel.style.display === "flex" ? "none" : "flex";
-    msg.textContent = "";
+    build.blur();
+    if (panel) panel.close();
+    const [x, y] = here, k = x + "," + y, built = !!squares[k];
+    const spots = {};
     for (const d in DIRS) {
-      const [dx, dy, back] = DIRS[d], other = squares[(here[0] + dx) + "," + (here[1] + dy)];
-      picks[d].disabled = !!other; picks[d].value = other ? other[back] : "open";
+      const [dx, dy, back] = DIRS[d], other = squares[(x + dx) + "," + (y + dy)], now = sideAt(x, y, d);
+      spots[d] = built || other ? { locked: SIDE_NAMES[d] + ": " + CHOICES[built ? now : other[back]].toLowerCase() }
+        : { choices: Object.entries(CHOICES).map(([v, text]) => [v, text.toLowerCase()]), value: "open" };
     }
-  };
-  save.onclick = async () => {
-    const sides = {}; for (const d in picks) sides[d] = picks[d].value;
-    const floods = Object.keys(DIRS).some(d => {
-      const [dx, dy] = DIRS[d];
-      return !picks[d].disabled && sides[d] === "sea" && staircases.some(r => {
-        const rx = r.x - here[0], ry = r.y - here[1], out = rx * dx + ry * dy, across = rx * dy + ry * dx;
-        return out >= 1 && out <= 10 && across >= -4 && across <= 5;
-      });
-    });
-    if (floods) { msg.textContent = "A sea there would flood a staircase. Choose another side."; return; }
-    try {
-      const res = await fetch("/api/surface", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ x: here[0], y: here[1], sides }) });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      squares = data.squares; cellKey = ""; panel.style.display = "none";
-    } catch (e) { msg.textContent = e.message || "Couldn't save."; }
+    const noSpring = springList[k] ? "Spring already here" : seaCells.has(k) || staircases.some(r => r.x === x && r.y === y) ? "No spring here" : "";
+    spots.c = noSpring ? { locked: noSpring } : { choices: [["", "No spring"], ["spring", "Spring"]], value: "" };
+    held.clear(); target = null;
+    panel = buildPanel({ title: "Build on square (" + x + ", " + y + ")",
+      hint: "Click a direction to change what's on that side. Click the middle to add a spring to the sky.", spots,
+      onSave: async v => {
+        const sides = {}; for (const d in DIRS) sides[d] = spots[d].locked ? "open" : v[d];
+        const changed = !built && Object.values(sides).some(s => s !== "open");
+        if (!changed && v.c !== "spring") throw new Error("Choose something to build first.");
+        const floods = changed && Object.keys(DIRS).some(d => {
+          const [dx, dy] = DIRS[d];
+          return sides[d] === "sea" && staircases.some(r => {
+            const out = (r.x - x) * dx + (r.y - y) * dy, across = (r.x - x) * dy + (r.y - y) * dx;
+            return out >= 1 && out <= 10 && across >= -4 && across <= 5;
+          });
+        });
+        if (floods) throw new Error("A sea there would flood a staircase. Choose another side.");
+        if (changed) { squares = (await post("/api/surface", { x, y, sides })).squares; cellKey = ""; }
+        if (v.c === "spring") { springList = (await post("/api/sky", { type: "spring", x, y })).springs; springReady = false; cellKey = ""; }
+      } });
   };
   const gotSquares = fetch("/api/surface").then(r => r.json()).then(d => { squares = d.squares || {}; cellKey = ""; })
     .catch(() => { label.textContent = "Couldn't load buildings"; });
@@ -496,16 +485,16 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
   const pos = { x: (at ? at.x : startX) * CELL, z: -(at ? at.y : startY) * CELL + (at ? 3 : 2) }, held = new Set(), canvas = view.renderer.domElement;
   const KEYS = { arrowup: "n", w: "n", arrowdown: "s", s: "s", arrowleft: "w", a: "w", arrowright: "e", d: "e" };
   const ray = new THREE.Raycaster(), floor = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-  let target = null, pointing = false, world = null, cellKey = "", last = performance.now(), t = 0, stride = 0, armed = false, finished = false, wanted = null, pressed = null;
+  let target = null, pointing = false, world = null, cellKey = "", last = performance.now(), t = 0, stride = 0, armed = false, finished = false, wanted = null, pressed = null, wantedSpring = null;
 
   const onKey = e => {
     const k = KEYS[e.key.toLowerCase()];
-    if (e.target.tagName === "SELECT") return e.stopImmediatePropagation();
+    if (e.target.closest?.("form") || building()) return e.stopImmediatePropagation();
     if (e.key === "Escape") return e.stopImmediatePropagation();
     if (!k || e.ctrlKey || e.metaKey || e.altKey) return;
     e.preventDefault(); e.stopImmediatePropagation(); // stops the dungeon view treating this as "go down"
     ac && ac.resume();
-    if (e.type === "keydown") { held.add(k); target = null; wanted = null; } else held.delete(k);
+    if (e.type === "keydown") { held.add(k); target = null; wanted = null; wantedSpring = null; } else held.delete(k);
   };
   const aim = e => {
     const r = canvas.getBoundingClientRect(), p = new THREE.Vector3();
@@ -513,15 +502,19 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
     floor.constant = -hill(pos.x, pos.z);
     // clicking a stairwell walks you to it
     const hit = ray.intersectObjects(wells.children, true)[0];
-    wanted = null;
-    if (hit && pressed) { let g = hit.object; while (g.parent !== wells) g = g.parent; wanted = g.userData.room; target = { x: g.position.x, z: g.position.z }; }
+    wanted = null; wantedSpring = null;
+    const coilHit = pressed && ray.intersectObjects(springs.children)[0];
+    if (coilHit) {
+      const x = Math.round(coilHit.point.x / CELL), y = Math.round(-coilHit.point.z / CELL);
+      wantedSpring = x + "," + y; target = { x: x * CELL, z: -y * CELL };
+    } else if (hit && pressed) { let g = hit.object; while (g.parent !== wells) g = g.parent; wanted = g.userData.room; target = { x: g.position.x, z: g.position.z }; }
     else if (ray.ray.intersectPlane(floor, p)) target = { x: p.x, z: p.z };
   };
   const onDown = e => { pointing = true; pressed = [e.clientX, e.clientY]; ac && ac.resume(); aim(e); };
   // a slightly shaky click isn't a drag; a real drag steers, and forgets the clicked staircase
   const onMove = e => {
     if (!pointing || (pressed && Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) < 10)) return;
-    pressed = null; aim(e);
+    pressed = null; wantedSpring = null; aim(e);
   };
   const onUp = () => { pointing = false; };
   const onBlur = () => held.clear();
@@ -531,7 +524,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
 
   function cleanup() {
     if (finished) return;
-    finished = true; clearInterval(watch); sound.stop(); ui.remove(); panel.remove(); loading.remove();
+    finished = true; clearInterval(watch); sound.stop(); ui.remove(); if (panel) panel.close(); loading.remove();
     title.textContent = "Your map"; legend.hidden = false;
     dungeonText.forEach(el => { el.style.display = ""; });
     removeEventListener("keydown", onKey, true); removeEventListener("keyup", onKey, true);
@@ -624,6 +617,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
       mx = target.x - pos.x; mz = target.z - pos.z;
       if (Math.hypot(mx, mz) < 0.2) { mx = mz = 0; target = null; }
     }
+    if (building()) { mx = mz = 0; target = null; }
     const len = Math.hypot(mx, mz), before = { ...pos };
     if (len) {
       for (const [axis, amount] of [["x", mx], ["z", mz]]) {
@@ -651,8 +645,8 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
       world.userData.sails = []; world.traverse(o => { if (o.name.includes("fan")) world.userData.sails.push(o); });
       label.textContent = "Surface (" + cx + ", " + cy + ")";
       showAddress("surface", cx, cy, startRoom.id, () => !finished && here[0] === cx && here[1] === cy);
-      build.hidden = !canBuild || !!squares[cx + "," + cy]; panel.style.display = "none";
-      drawMap(cx, cy, startX, startY);
+      build.hidden = !canBuild;
+      drawMap(cx, cy, springList);
     }
     const swing = walked > 0.001 ? Math.sin(stride * 2.6) * 0.75 : 0;
     legL.rotation.x = swing; legR.rotation.x = -swing; armL.rotation.x = -swing * 0.85; armR.rotation.x = swing * 0.85;
@@ -663,7 +657,8 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
     // step on a spring: squash, then shoot up into the sky
     const sx = cx * CELL, sz = -cy * CELL, onSpring = springList[cx + "," + cy] && Math.hypot(pos.x - sx, pos.z - sz) < 1;
     if (!onSpring) springReady = true;
-    else if (springReady && bounce < 0) {
+    else if (springReady && bounce < 0 && (held.size || wantedSpring === cx + "," + cy)) {
+      if (panel) panel.close();
       bounce = 0; springReady = false;
       const boing = skySound(audio ? audio.prefs : { sfx: true });
       boing.note(120, 700, 0.5, 0.35); boing.note(200, 1400, 0.9, 0.15, 0.2);
