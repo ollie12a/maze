@@ -115,6 +115,38 @@ module.exports = function (app, requireAdmin, building) {
       res.json(shown(req));
     }).catch(e => { console.error(e); res.status(500).json({ error: "Couldn't save. Please try again." }); });
   };
+  // Admin: add or remove a cloud, its spring or its parachute.
+  app.post("/api/admin/sky/cloud", requireAdmin, (req, res) => {
+    queue = queue.then(async () => {
+      await ready;
+      const { x, y, action, d } = req.body || {}, k = x + "," + y;
+      const fail = error => res.status(400).json({ error });
+      if (!Number.isInteger(x) || !Number.isInteger(y) || Math.abs(x) > 10000 || Math.abs(y) > 10000) return fail("That isn't a valid spot.");
+      const next = JSON.parse(JSON.stringify(sky)), cloud = next.clouds[k];
+      if (action === "add") {
+        if (next.storms[k] || used(next).has(k)) return fail("Something is already there.");
+        const near = Object.keys(next.clouds).some(c => { const [a, b] = c.split(",").map(Number); return Math.abs(a - x) <= 1 && Math.abs(b - y) <= 1; });
+        if (near) return fail("There's another cloud too close. Leave a gap of at least one square.");
+        next.clouds[k] = { links: [] };
+      } else if (!cloud) return fail("There's no cloud there.");
+      else if (action === "remove") {
+        // take its rainbows away from the clouds at the other ends too
+        for (const way of cloud.links) {
+          const [dx, dy, back] = DIRS[way], other = next.clouds[(x + dx * 2) + "," + (y + dy * 2)];
+          if (!other) continue;
+          other.links = other.links.filter(l => l !== back);
+          if (other.made) other.made = Math.min(other.made, other.links.length);
+        }
+        delete next.clouds[k]; delete next.springs[k];
+      } else if (action === "spring") next.springs[k] = true;
+      else if (action === "nospring") delete next.springs[k];
+      else if (action === "chute" && DIRS[d]) cloud.chute = d;
+      else if (action === "nochute") delete cloud.chute;
+      else return fail("That isn't something you can do.");
+      await save(next); sky = next;
+      res.json(shown(req));
+    }).catch(e => { console.error(e); res.status(500).json({ error: "Couldn't save. Please try again." }); });
+  });
   app.put("/api/admin/sky", requireAdmin, admin(false));
   app.delete("/api/admin/sky", requireAdmin, admin(true));
 };
