@@ -542,6 +542,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
     if (finished) return;
     cleanup();
     savedMap.setAttribute("viewBox", oldBox); savedMap.replaceChildren(...oldNodes);
+    history.replaceState(null, "", "#" + view.data.id); // the address is a dungeon room again
     view.setActive(true); view.exitSurface(); // walk back down the stairs
     if (audio) audio.setMusic(music);
   }
@@ -607,6 +608,15 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
       setTimeout(() => { loading.remove(); if (!finished) view.fadeIn(); }, 300);
     });
 
+  function toSky(x, y) {
+    cleanup(); savedMap.setAttribute("viewBox", oldBox); savedMap.replaceChildren(...oldNodes);
+    dungeonText.forEach(el => { el.style.display = "none"; });
+    const show = () => dungeonText.forEach(el => { el.style.display = ""; });
+    const gone = setInterval(() => { if (view.mode !== "surface") { clearInterval(gone); show(); } }, 200);
+    openSky(view, audio, { x, y }, spot => { clearInterval(gone); show(); openSurface(view, audio, { ...spot, music }); });
+  }
+  if (at && at.sky) return toSky(at.x, at.y); // reloaded while in the sky
+
   view.renderer.setAnimationLoop(() => {
     const now = performance.now(), dt = Math.min((now - last) / 1000, 0.05); last = now; t += dt; time.value = t;
     let mx = (held.has("e") ? 1 : 0) - (held.has("w") ? 1 : 0), mz = (held.has("s") ? 1 : 0) - (held.has("n") ? 1 : 0);
@@ -640,6 +650,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
       world = buildLand(cx, cy); scene.add(world); drawWells(); drawSprings();
       world.userData.sails = []; world.traverse(o => { if (o.name.includes("fan")) world.userData.sails.push(o); });
       label.textContent = "Surface (" + cx + ", " + cy + ")";
+      history.replaceState(null, "", `#surface,${cx},${cy},${startRoom.id}`); // so a reload brings you back here
       build.hidden = !canBuild || !!squares[cx + "," + cy]; panel.style.display = "none";
       drawMap(cx, cy, startX, startY);
     }
@@ -660,14 +671,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
     if (bounce >= 0) {
       bounce += dt; target = null; held.clear(); pos.x = sx; pos.z = sz;
       hero.position.y = y + (bounce < 0.25 ? 1.2 - bounce * 3 : (bounce - 0.25) ** 2 * 40);
-      if (bounce > 1.3) {
-        cleanup(); savedMap.setAttribute("viewBox", oldBox); savedMap.replaceChildren(...oldNodes);
-        dungeonText.forEach(el => { el.style.display = "none"; });
-        const show = () => dungeonText.forEach(el => { el.style.display = ""; });
-        const gone = setInterval(() => { if (view.mode !== "surface") { clearInterval(gone); show(); } }, 200);
-        openSky(view, audio, { x: cx, y: cy }, spot => { clearInterval(gone); show(); openSurface(view, audio, { ...spot, music }); });
-        return;
-      }
+      if (bounce > 1.3) { toSky(cx, cy); return; }
     }
     // walk into any stairwell to go down it
     let near = null, best = Infinity;

@@ -463,7 +463,7 @@ async function go(id, opts = {}) {
     }
     for (const c of cells) seen[c.id] = { x: c.x, y: c.y, exits: c.exits, style: c.style, name: c.name };
     saveSeen();
-    if (location.hash.slice(1) !== id) history.pushState(null, "", "#" + id);
+    if (location.hash.slice(1) !== id) history[opts.replace ? "replaceState" : "pushState"](null, "", "#" + id);
     await ensureTarget().catch(() => {});
     render(totalRooms, opts);
     drawMap();
@@ -758,7 +758,25 @@ async function start() {
   const { id } = await api("/api/start");
   go(id);
 }
-window.addEventListener("popstate", () => { const id = location.hash.slice(1); id ? go(id) : start(); });
+// Above ground the address looks like #surface,x,y,roomId or #sky,x,y,roomId (the room is the staircase you came up).
+const ABOVE = /^#(surface|sky),(-?\d+),(-?\d+),([\w-]+)$/;
+// Back and Forward. Reloading is the simplest way to rebuild the surface or sky cleanly.
+window.addEventListener("popstate", () => {
+  if (ABOVE.test(location.hash)) return location.reload();
+  const id = location.hash.slice(1); id ? go(id) : start();
+});
+// Show whatever the address points to, when the page first loads.
+async function openAddress() {
+  const above = location.hash.match(ABOVE);
+  if (!above) return location.hash.slice(1) ? go(location.hash.slice(1)) : start();
+  const [, world, x, y, id] = above;
+  await go(id, { replace: true });
+  // The surface and sky still have to be earned: without all three items you stay in the dungeon.
+  if (!current || !view || !questDone()) return;
+  view.mode = "surface"; view.surfaceOn = true;
+  const { openSurface } = await import("/surface.js");
+  openSurface(view, audio, { x: Number(x), y: Number(y), sky: world === "sky", music: current.style.music || "none" });
+}
 
 // ---- sound: footsteps, pickups and the music chosen for each room (see music.js) -----------
 let audio = null;
@@ -873,7 +891,7 @@ if (credited.length) {
   $("credits").hidden = false;
 }
 
-location.hash.slice(1) ? go(location.hash.slice(1)) : start();
+openAddress();
 </script>
 </body>
 </html>

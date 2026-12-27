@@ -212,6 +212,12 @@ export function openSky(view, audio, from, landed) {
   const get = url => fetch(url, { headers: { "x-builder": builder() } }).then(r => r.json());
   Promise.all([get("/api/sky"), get("/api/surface")]).then(([s, f]) => {
     sky = s; squares = f.squares || {};
+    // a saved address may point at a cloud or rainbow that has since been removed
+    if (height(pos) === null && Object.keys(sky.clouds).length) {
+      const away = k => { const [x, y] = k.split(",").map(Number); return Math.hypot(pos.x - x * CELL, pos.z + y * CELL); };
+      const [x, y] = Object.keys(sky.clouds).sort((a, b) => away(a) - away(b))[0].split(",").map(Number);
+      pos.x = x * CELL; pos.z = -y * CELL;
+    }
     land = landBelow(squares, from.x, from.y); scene.add(land); draw(); view.fadeIn();
   }).catch(() => { msg.textContent = "The sky couldn't load. Reload the page."; view.fadeIn(); });
 
@@ -282,7 +288,10 @@ export function openSky(view, audio, from, landed) {
       s.bolt.visible = Math.sin(t * 7 + s.x) > 0.96;
       if (rumble <= 0 && Math.hypot(pos.x - s.x, pos.z - s.z) < 25) { rumble = 4 + Math.random() * 3; sound.puff(140, 2.5, 0.8); }
     }
-    if (cell !== here().join()) { cell = here().join(); if (land) draw(); }
+    if (cell !== here().join()) {
+      cell = here().join(); if (land) draw();
+      if (fall < 0) history.replaceState(null, "", `#sky,${cell},${view.data.id}`); // so a reload brings you back here
+    }
     const swing = walked ? Math.sin(stride * 2.6) * 0.75 : 0;
     legL.rotation.x = swing; legR.rotation.x = -swing; armL.rotation.x = -swing; armR.rotation.x = swing;
     hero.position.set(pos.x, y + drop, pos.z);
