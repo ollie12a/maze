@@ -484,6 +484,30 @@ function mainSquare(cells) {
   const upright = cells.length > 1 && cells[0].x === cells[1].x;
   return cells[upright ? cells.length - 1 : (cells.length - 1) >> 1];
 }
+// Digging down from the surface: a new room directly below that square, with a staircase back up.
+app.get("/api/dug", (_req, res) => res.json({ open: !!settings.building.dungeon, taken: Object.values(db.rooms).map(r => key(r.x, r.y)) }));
+app.post("/api/dig", mutate(req => {
+  if (!settings.building.dungeon) return fail(403, "Building in the dungeon is turned off.");
+  const { x, y, name, description, style } = req.body || {};
+  if (![x, y].every(n => Number.isInteger(n) && Math.abs(n) <= 500)) return fail(400, "You can't dig there.");
+  if (byPos.has(key(x, y))) return fail(409, "There's already a room down there.");
+  const cleanName = String(name || "").trim().slice(0, LIMITS.name);
+  const cleanDesc = String(description || "").trim().slice(0, LIMITS.description);
+  if (!cleanName) return fail(400, "Give the room a name.");
+  if (!isClean(cleanName, blocklist) || !isClean(cleanDesc, blocklist)) return fail(400, "Your text includes a word that isn't allowed here. Please reword it.");
+  const exits = {}, joins = [];
+  for (const d of DIRS) {
+    const n = neighbour(x, y, d);
+    if (n.status === "join") { exits[d] = n.room.id; joins.push([d, n.room]); }
+    else if (n.status === "free") exits[d] = null;
+  }
+  const room = { id: crypto.randomBytes(5).toString("hex"), x, y, name: cleanName, description: cleanDesc, exits,
+    style: cleanStyle({ ...style, run: "", feature: "staircase" }), createdAt: Date.now() };
+  if (!keepsMazeGrowing(room, joins)) return fail(400, "Digging here would leave the maze too few places to grow.");
+  if (!allowBuild(req.ip)) return fail(429, "You've built a lot of rooms this hour. Try again later.");
+  commit(room, joins);
+  return { status: 201, body: { id: room.id }, changes: { upsert: [room, ...joins.map(j => j[1])] } };
+}));
 app.get("/api/staircases", (_req, res) => res.json({ rooms: Object.values(db.rooms)
   .filter(r => r.style && r.style.feature === "staircase" && mainSquare(corridorOf(r)) === r)
   .map(r => ({ id: r.id, x: r.x, y: r.y })) }));

@@ -1,5 +1,8 @@
 // Saves what visitors build above ground. Uses Postgres if DATABASE_URL is set, otherwise surface.json.
 const fs = require("fs"), path = require("path"), crypto = require("crypto");
+const { loadBlocklist, isClean } = require("./filter");
+const blocklist = loadBlocklist(path.join(__dirname, "blocklist.txt"));
+const label = v => String(v || "").trim().slice(0, 40);
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
 const TYPES = ["open", "trees", "sea", "cliff", "house"];
 
@@ -109,6 +112,10 @@ module.exports = function (app, requireAdmin, building, above) {
         const k = (x + dx) + "," + (y + dy);
         if (squares[k]) changed[k] = { ...squares[k], [back]: next[d] };
       }
+      for (const [field, type] of [["village", "house"], ["seaName", "sea"]]) { // keep or change the names
+        const name = label(req.body[field] ?? squares[pos]?.[field]);
+        if (name && Object.values(next).includes(type)) next[field] = name;
+      }
       if (!reset) changed[pos] = next;
       if (pool) {
         if (reset) await pool.query("DELETE FROM surface WHERE pos = $1", [pos]);
@@ -136,6 +143,13 @@ module.exports = function (app, requireAdmin, building, above) {
       for (const [d, [dx, dy, back]] of Object.entries(DIRS)) {
         const other = squares[(x + dx) + "," + (y + dy)];
         clean[d] = other ? other[back] : TYPES.includes(sides[d]) ? sides[d] : "open";
+      }
+      // names are optional, and only kept for what this visitor chose
+      for (const [field, type] of [["village", "house"], ["seaName", "sea"]]) {
+        const name = label(req.body[field]);
+        if (!name || !Object.entries(DIRS).some(([d, [dx, dy]]) => !squares[(x + dx) + "," + (y + dy)] && clean[d] === type)) continue;
+        if (!isClean(name, blocklist)) return fail("That name includes a word that isn't allowed here. Please reword it.");
+        clean[field] = name;
       }
       // a new sea may not cover anything that's already built
       for (const [d, [dx, dy]] of Object.entries(DIRS)) {
