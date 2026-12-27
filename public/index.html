@@ -449,6 +449,7 @@ async function go(id, opts = {}) {
   try {
     const { room, cells, preview: pv, totalRooms, epoch: ep, removed } = await api("/api/rooms/" + encodeURIComponent(id));
     if (view) await view.fadeOut(); // no-op if a door already started the fade
+    $("lost")?.remove(); if (view) $("stage").hidden = false; // in case we were lost
     room.cells = cells; current = room; preview = pv; buildDir = null;
     if (ep !== epoch) { epoch = ep; loadSeen(); }
     // Forget rooms a moderator deleted, and turn doors into them back into unbuilt paths.
@@ -470,11 +471,14 @@ async function go(id, opts = {}) {
   } catch (e) {
     if (view) view.cancelBusy();
     $("name").textContent = "Lost";
-    $("desc").textContent = e.message;
-    $("compass").replaceChildren(); 
+    $("desc").textContent = e.message; $("desc").hidden = false;
+    $("compass").replaceChildren();
+    $("stage").hidden = true; // there is no room to show
+    // The button can't go in the compass, which is hidden while the 3D view is on.
+    $("lost")?.remove();
     const back = document.createElement("button");
-    back.className = "btn"; back.textContent = "Back to the entrance";
-    back.onclick = start; $("compass").append(back);
+    back.id = "lost"; back.type = "button"; back.className = "btn"; back.textContent = "Back to the entrance";
+    back.onclick = start; $("desc").after(back);
   }
 }
 
