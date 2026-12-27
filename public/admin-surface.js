@@ -74,10 +74,10 @@
   }
   function zoom(by) { size = Math.max(12, Math.min(60, size + by)); centred = false; draw(); }
 
-  async function save(method, sides) {
+  async function save(method, sides, names) {
     msg.textContent = "";
     const [x, y] = chosen;
-    const { res, data } = await call(method, "/api/admin/surface", { x, y, sides });
+    const { res, data } = await call(method, "/api/admin/surface", { x, y, sides, ...names });
     if (!res.ok) { msg.textContent = data.error || "Couldn't save."; return; }
     squares = data.squares; draw(); edit();
   }
@@ -113,8 +113,11 @@
       select.value = sideAt(x, y, d); picks[d] = select;
       grid.append(el("div", {}, el("label", { textContent: NAMES[d] }), select));
     }
+    const village = el("input", { type: "text", maxLength: 40, value: squares[x + "," + y]?.village || "" });
+    const seaName = el("input", { type: "text", maxLength: 40, value: squares[x + "," + y]?.seaName || "" });
+    grid.append(el("div", {}, el("label", { textContent: "Village name" }), village), el("div", {}, el("label", { textContent: "Sea name" }), seaName));
     const ok = el("button", { type: "button", className: "primary", textContent: "Save square",
-      onclick: () => save("PUT", Object.fromEntries(Object.entries(picks).map(([d, s]) => [d, s.value]))) });
+      onclick: () => save("PUT", Object.fromEntries(Object.entries(picks).map(([d, s]) => [d, s.value])), { village: village.value, seaName: seaName.value }) });
     const reset = el("button", { type: "button", className: "danger", textContent: "Reset to open grass",
       onclick: () => { if (confirm("Remove everything on all four sides of this square?")) save("DELETE"); } });
     editor.hidden = false;
