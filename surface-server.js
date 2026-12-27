@@ -3,7 +3,7 @@ const fs = require("fs"), path = require("path");
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
 const TYPES = ["open", "trees", "sea", "cliff", "house"];
 
-module.exports = function (app, requireAdmin) {
+module.exports = function (app, requireAdmin, building) {
   const file = path.join(__dirname, "surface.json");
   let pool = null, squares = {}, queue = Promise.resolve();
   const builds = new Map();
@@ -90,6 +90,7 @@ module.exports = function (app, requireAdmin) {
   app.delete("/api/admin/surface", requireAdmin, adminChange(true));
 
   app.post("/api/surface", (req, res) => {
+    if (!building.surface) return res.status(403).json({ error: "Building on the surface is turned off." });
     queue = queue.then(async () => {
       await ready;
       const { x, y, sides } = req.body || {};

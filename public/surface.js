@@ -460,6 +460,11 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
     } catch (e) { label.textContent = e.message || "Couldn't save."; }
   };
   const gotSprings = fetch("/api/sky").then(r => r.json()).then(d => { springList = d.springs || {}; cellKey = ""; }).catch(() => {});
+  let canBuild = false; // the admin can turn building off
+  build.hidden = addSpring.hidden = true;
+  fetch("/api/settings").then(r => r.json()).then(d => {
+    canBuild = d.building.surface; addSpring.hidden = !canBuild; build.hidden = !canBuild || !!squares[here.join(",")]; cellKey = "";
+  }).catch(() => {});
   build.onclick = () => {
     panel.style.display = panel.style.display === "flex" ? "none" : "flex";
     msg.textContent = "";
@@ -635,7 +640,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
       world = buildLand(cx, cy); scene.add(world); drawWells(); drawSprings();
       world.userData.sails = []; world.traverse(o => { if (o.name.includes("fan")) world.userData.sails.push(o); });
       label.textContent = "Surface (" + cx + ", " + cy + ")";
-      build.hidden = !!squares[cx + "," + cy]; panel.style.display = "none";
+      build.hidden = !canBuild || !!squares[cx + "," + cy]; panel.style.display = "none";
       drawMap(cx, cy, startX, startY);
     }
     const swing = walked > 0.001 ? Math.sin(stride * 2.6) * 0.75 : 0;

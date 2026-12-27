@@ -218,6 +218,7 @@ function allowBuild(ip) {
 
 // ---- api -------------------------------------------------------------------
 const app = express();
+let settings; // which worlds visitors may build in (set up below)
 // Behind a host's proxy (Render sets RENDER), req.ip must come from the forwarded header,
 // or every visitor would look like the same address and share one rate limit.
 if (process.env.RENDER || process.env.TRUST_PROXY) app.set("trust proxy", 1);
@@ -230,9 +231,10 @@ app.use(express.static(path.join(__dirname, "public")));
 
 // exitNames: the name of the room behind each built door, shown on a sign above the doorway
 const publicRoom = r => {
+  const exits = settings.building.dungeon ? r.exits : Object.fromEntries(Object.entries(r.exits).filter(([, t]) => t !== null));
   const exitNames = {};
   for (const [d, target] of Object.entries(r.exits)) if (target && db.rooms[target]) exitNames[d] = db.rooms[target].name;
-  return { id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, exits: r.exits, exitNames, style: cleanStyle(r.style) };
+  return { id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, exits, exitNames, style: cleanStyle(r.style) };
 };
 
 // For each unbuilt path, describe what surrounds the room that would be built there,
@@ -268,6 +270,7 @@ app.get("/api/models", (_req, res) => res.json({ models }));
 // Places a quest item can go: built rooms, plus empty squares that building from an open path could reach.
 function questSpots() {
   const rooms = Object.values(db.rooms), MARGIN = 11;   // a little more than the quest distance
+  if (!settings.building.dungeon && rooms.length > 1) return rooms.map(r => ({ x: r.x, y: r.y }));
   const xs = rooms.map(r => r.x), ys = rooms.map(r => r.y);
   const minX = Math.min(...xs) - MARGIN, maxX = Math.max(...xs) + MARGIN;
   const minY = Math.min(...ys) - MARGIN, maxY = Math.max(...ys) + MARGIN;
@@ -295,6 +298,7 @@ app.get("/api/rooms/:id", (req, res) => {
 const fail = (status, error) => ({ status, body: { error } });
 
 app.post("/api/rooms", mutate(req => {
+  if (!settings.building.dungeon) return fail(403, "Building in the dungeon is turned off.");
   const { fromId, direction, name, description, openExits, style } = req.body || {};
   const from = db.rooms[fromId];
   if (!from) return fail(404, "The room you came from doesn't exist.");
@@ -424,7 +428,7 @@ app.delete("/api/admin/rooms/:id", requireAdmin, mutate(req => {
   }
   rebuildIndex();
 
-  if (growthPoints() < 1) { // should be near impossible, but never leave the maze unable to grow
+  if (settings.building.dungeon && growthPoints() < 1) { // should be near impossible, but never leave the maze unable to grow
     db.rooms = JSON.parse(snapshot);
     rebuildIndex();
     return fail(400, "Deleting that would leave the maze with nowhere to grow.");
@@ -432,6 +436,44 @@ app.delete("/api/admin/rooms/:id", requireAdmin, mutate(req => {
   db.removed = [...(db.removed || []), ...doomed].slice(-100);
   return { body: { ok: true, deleted: doomed.length },
            changes: { upsert: touched, remove: doomed, meta: { removed: db.removed } } };
+}));
+
+// Admin: build a room at (x, y), or change the sides of the one already there.
+// Each side is "wall", "door" (to the room next door) or "open" (an unbuilt path).
+app.put("/api/admin/dungeon", requireAdmin, mutate(req => {
+  const { x, y, sides, name, description } = req.body || {};
+  if (!Number.isInteger(x) || !Number.isInteger(y) || Math.abs(x) > 10000 || Math.abs(y) > 10000 || !sides) return fail(400, "That isn't a valid spot.");
+  const old = byPos.get(key(x, y));
+  const cleanName = String(name || "").trim().slice(0, LIMITS.name);
+  if (!old && !cleanName) return fail(400, "Give the room a name.");
+  const snapshot = JSON.stringify(db.rooms), before = growthPoints();
+  const undo = (status, error) => { db.rooms = JSON.parse(snapshot); rebuildIndex(); return fail(status, error); };
+  const room = old || { id: crypto.randomBytes(5).toString("hex"), x, y, name: cleanName,
+    description: String(description || "").trim().slice(0, LIMITS.description), exits: {}, style: cleanStyle(null), createdAt: Date.now() };
+  db.rooms[room.id] = room; byPos.set(key(x, y), room);
+  const changed = new Set([room]);
+  for (const d of DIRS) {
+    const n = byPos.get(key(x + DELTA[d][0], y + DELTA[d][1]));
+    const want = ["wall", "door", "open"].includes(sides[d]) ? sides[d] : "wall";
+    if (n && room.style.run && n.style.run === room.style.run && want !== "door") return undo(400, "Those two squares are one corridor, so they must stay joined.");
+    if (n) {
+      if (want === "open") return undo(400, "There is already a room to the " + d + ". Choose a door or a wall.");
+      if (want === "door") { room.exits[d] = n.id; n.exits[OPPOSITE[d]] = room.id; changed.add(n); }
+      else {
+        delete room.exits[d];
+        if (n.exits[OPPOSITE[d]] === room.id) { delete n.exits[OPPOSITE[d]]; changed.add(n); }
+      }
+    } else {
+      if (want === "door") return undo(400, "There is no room to the " + d + " to have a door to.");
+      if (want === "open") room.exits[d] = null; else delete room.exits[d];
+    }
+  }
+  // every room must still be reachable from the entrance
+  const reached = new Set([db.start]), todo = [db.start];
+  while (todo.length) for (const id of Object.values(db.rooms[todo.pop()].exits)) if (id && !reached.has(id)) { reached.add(id); todo.push(id); }
+  if (reached.size < Object.keys(db.rooms).length) return undo(400, "That would cut a room off from the entrance. A new room needs at least one door, and don't wall off the only way to a room.");
+  if (settings.building.dungeon && before > 0 && growthPoints() < 1) return undo(400, "Visitor building is on, so leave at least one open path somewhere (or turn building off).");
+  return { body: { ok: true, id: room.id }, changes: { upsert: [...changed] } };
 }));
 
 // A corridor saves the same look on all its squares, but only one of them holds the furnishings (see buildRun in room3d.js)
@@ -442,8 +484,10 @@ function mainSquare(cells) {
 app.get("/api/staircases", (_req, res) => res.json({ rooms: Object.values(db.rooms)
   .filter(r => r.style && r.style.feature === "staircase" && mainSquare(corridorOf(r)) === r)
   .map(r => ({ id: r.id, x: r.x, y: r.y })) }));
-require("./surface-server")(app, requireAdmin);
-require("./sky-server")(app, requireAdmin);
-init()
+settings = require("./settings-server")(app, requireAdmin);
+require("./surface-server")(app, requireAdmin, settings.building);
+require("./sky-server")(app, requireAdmin, settings.building);
+settings.ready
+  .then(init)
   .then(() => app.listen(PORT, () => console.log(`Maze running on http://localhost:${PORT} (storage: ${store.kind})`)))
   .catch(err => { console.error("Couldn't start:", err); process.exit(1); });

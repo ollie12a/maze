@@ -200,6 +200,10 @@ export function openSky(view, audio, from, landed) {
       } catch (e) { msg.textContent = e.message || "Couldn't save."; }
     };
   }
+  // hide the building controls if the admin has turned sky building off
+  const controls = [...ui.children];
+  controls.forEach(c => { c.style.display = "none"; });
+  fetch("/api/settings").then(r => r.json()).then(d => { if (d.building.sky) controls.forEach(c => { c.style.display = ""; }); }).catch(() => {});
   msg.style.cssText = "background:#fff;border-radius:2px";
   ui.append(msg); view.container.append(ui);
   const title = document.getElementById("mapTitle"), oldTitle = title.textContent;

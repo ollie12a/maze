@@ -31,6 +31,10 @@
   .room .actions { display: flex; gap: .5rem; }
   .error { color: var(--red); font-weight: 600; min-height: 1.4rem; }
   .muted { color: var(--faded); }
+  .tabs { display: flex; gap: .4rem; margin: 1rem 0; border-bottom: 2px solid var(--ink); }
+  .tabs button { border-bottom: 0; }
+  .tabs button[aria-selected="true"] { background: var(--ink); color: var(--paper); }
+  .switch { display: flex; gap: .5rem; align-items: center; cursor: pointer; }
   [hidden] { display: none; }
 </style>
 </head>
@@ -167,7 +171,7 @@ function editCard(r, box) {
   };
   const actions = document.createElement("div"); actions.className = "actions"; actions.append(save, cancel);
   const title = document.createElement("h3"); title.textContent = "Editing (" + r.x + ", " + r.y + ")";
-  box.replaceChildren(title, ...field("Name", name), ...field("Description (optional, older rooms only)", desc), grid, decorTitle, decorBox, ...(hasPicture ? [removePicLabel] : []), msg, actions);
+  box.replaceChildren(title, ...field("Name", name), ...field("Description (optional)", desc), grid, decorTitle, decorBox, ...(hasPicture ? [removePicLabel] : []), msg, actions);
   name.focus();
 }
 
@@ -196,5 +200,6 @@ if (pw) load();
 <script src="/admin-surface.js"></script>
 <script src="/admin-map.js"></script>
 <script src="/admin-sky.js"></script>
+<script src="/admin-tabs.js"></script>
 </body>
 </html>

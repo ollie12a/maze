@@ -6,7 +6,7 @@ const storm = (x, y) => (((x * 73856093) ^ (y * 19349663)) >>> 0) % 7 === 3;
 
 const hash = s => require("crypto").createHash("sha256").update(String(s)).digest("hex");
 
-module.exports = function (app, requireAdmin) {
+module.exports = function (app, requireAdmin, building) {
   const file = path.join(__dirname, "sky.json");
   let pool = null, sky = { springs: {}, clouds: {} }, queue = Promise.resolve();
   const builds = new Map();
@@ -61,6 +61,8 @@ module.exports = function (app, requireAdmin) {
       const token = req.get("x-builder");
       if (!token || token.length > 100) return fail("Please reload the page and try again.");
       const me = hash(token);
+      const world = type === "spring" ? "surface" : "sky";
+      if (!building[world]) return res.status(403).json({ error: "Building on the " + world + " is turned off." });
       const next = JSON.parse(JSON.stringify(sky)), k = x + "," + y;
       const crowded = (cx, cy) => Object.keys(next.clouds).some(c => {
         const [a, b] = c.split(",").map(Number);
