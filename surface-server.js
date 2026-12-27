@@ -3,7 +3,7 @@ const fs = require("fs"), path = require("path"), crypto = require("crypto");
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
 const TYPES = ["open", "trees", "sea", "cliff", "house"];
 
-module.exports = function (app, requireAdmin, building) {
+module.exports = function (app, requireAdmin, building, keepDry) {
   const file = path.join(__dirname, "surface.json");
   let pool = null, squares = {}, queue = Promise.resolve();
   const builds = new Map();
@@ -141,7 +141,10 @@ module.exports = function (app, requireAdmin, building) {
       for (const [d, [dx, dy]] of Object.entries(DIRS)) {
         if (clean[d] !== "sea" || squares[(x + dx) + "," + (y + dy)]) continue;
         for (let out = 1; out <= 10; out++) for (let across = -4; across <= 5; across++)
-          if (squares[(x + dx * out + dy * across) + "," + (y + dy * out + dx * across)]) return fail("A sea there would flood something already built. Choose another side.");
+          {
+          const c = (x + dx * out + dy * across) + "," + (y + dy * out + dx * across);
+          if (squares[c] || keepDry().includes(c)) return fail("A sea there would flood something already built (or a spring or parachute landing). Choose another side.");
+        }
       }
       if (trapsSomeone(squares, { ...squares, [pos]: clean }, pos)) return fail("That would shut someone in. Leave another side open onto land.");
       const recent = (builds.get(req.ip) || []).filter(t => Date.now() - t < 3600e3);
@@ -153,4 +156,5 @@ module.exports = function (app, requireAdmin, building) {
       res.json({ squares });
     }).catch(e => { console.error(e); res.status(500).json({ error: "Couldn't save. Please try again." }); });
   });
+  return { ready, sea: (x, y) => seaCells(squares).has(x + "," + y) };
 };

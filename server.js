@@ -488,8 +488,11 @@ app.get("/api/staircases", (_req, res) => res.json({ rooms: Object.values(db.roo
   .filter(r => r.style && r.style.feature === "staircase" && mainSquare(corridorOf(r)) === r)
   .map(r => ({ id: r.id, x: r.x, y: r.y })) }));
 settings = require("./settings-server")(app, requireAdmin);
-require("./surface-server")(app, requireAdmin, settings.building);
-require("./sky-server")(app, requireAdmin, settings.building);
+let skyApi = null;
+const ground = require("./surface-server")(app, requireAdmin, settings.building, () => skyApi ? skyApi.keepDry() : []);
+// the sky needs to know where the sea is (squares with a staircase stay dry)
+const hasStairs = (x, y) => Object.values(db.rooms).some(r => r.style && r.style.feature === "staircase" && mainSquare(corridorOf(r)) === r && r.x === x && r.y === y);
+skyApi = require("./sky-server")(app, requireAdmin, settings.building, { ready: ground.ready, sea: (x, y) => ground.sea(x, y) && !hasStairs(x, y) });
 settings.ready
   .then(init)
   .then(() => app.listen(PORT, () => console.log(`Maze running on http://localhost:${PORT} (storage: ${store.kind})`)))

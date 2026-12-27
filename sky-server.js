@@ -6,7 +6,7 @@ const storm = (x, y) => (((x * 73856093) ^ (y * 19349663)) >>> 0) % 7 === 3;
 
 const hash = s => require("crypto").createHash("sha256").update(String(s)).digest("hex");
 
-module.exports = function (app, requireAdmin, building) {
+module.exports = function (app, requireAdmin, building, ground) {
   const file = path.join(__dirname, "sky.json");
   let pool = null, sky = { springs: {}, clouds: {} }, queue = Promise.resolve();
   const builds = new Map();
@@ -20,6 +20,29 @@ module.exports = function (app, requireAdmin, building) {
     }
     return set;
   }
+  const crowded = (data, x, y) => Object.keys(data.clouds).some(c => {
+    const [a, b] = c.split(",").map(Number);
+    return c !== x + "," + y && Math.abs(a - x) <= 1 && Math.abs(b - y) <= 1;
+  });
+  // why a rainbow can't be built this way from cloud k, or "" if it can
+  function noRainbow(data, k, d) {
+    const [x, y] = k.split(",").map(Number), [dx, dy, back] = DIRS[d], tx = x + dx * 2, ty = y + dy * 2, t = tx + "," + ty;
+    const cloud = data.clouds[k], other = data.clouds[t];
+    if (cloud.links.includes(d)) return "There's already a rainbow that way.";
+    if ((cloud.made || 0) >= 2) return "Two rainbows have already been built from this cloud.";
+    if (cloud.chute === d || (other && other.chute === back)) return "A parachute is in the way of that rainbow.";
+    if (data.storms[t] || data.storms[(x + dx) + "," + (y + dy)]) return "A thundercloud is in the way.";
+    if (!other && crowded(data, tx, ty)) return "There isn't room for a cloud that way.";
+    return "";
+  }
+  // Which edges of cloud k may this visitor put a parachute on? Never over the sea or across a rainbow.
+  // Besides the builder, someone who sprang up to a cloud with no way off it may add one.
+  function chuteSides(data, k, me) {
+    const cloud = data.clouds[k], [x, y] = k.split(",").map(Number);
+    const stuck = data.springs[k] && !cloud.chute && !cloud.links.length && Object.keys(DIRS).every(d => noRainbow(data, k, d));
+    if (ground.sea(x, y) || (cloud.owner && cloud.owner !== me && !stuck)) return [];
+    return Object.keys(DIRS).filter(d => !cloud.links.includes(d));
+  }
   async function save(data) {
     if (pool) await pool.query("INSERT INTO sky VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data", [JSON.stringify(data)]);
     else fs.writeFileSync(file, JSON.stringify(data));
@@ -27,10 +50,15 @@ module.exports = function (app, requireAdmin, building) {
   // what a visitor may see: whose cloud is whose stays private, apart from their own
   function shown(req) {
     const me = hash(req.get("x-builder") || ""), clouds = {};
-    for (const [k, { owner, made, ...c }] of Object.entries(sky.clouds)) clouds[k] = { ...c, mine: !owner || owner === me };
+    for (const [k, { owner, made, ...c }] of Object.entries(sky.clouds)) {
+      const [x, y] = k.split(",").map(Number);
+      clouds[k] = { ...c, mine: !owner || owner === me, wet: ground.sea(x, y), chuteSides: chuteSides(sky, k, me),
+        rainbowSides: Object.keys(DIRS).filter(d => !noRainbow(sky, k, d)) };
+    }
     return { springs: sky.springs, storms: sky.storms, clouds };
   }
   const ready = (async () => {
+    await ground.ready;
     if (process.env.DATABASE_URL) {
       const { Pool } = require("pg");
       pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2, idleTimeoutMillis: 10000 });
@@ -46,6 +74,14 @@ module.exports = function (app, requireAdmin, building) {
       for (let x = -15; x <= 15; x++) for (let y = -15; y <= 15; y++) if (storm(x, y) && !busy.has(x + "," + y)) sky.storms[x + "," + y] = true;
       await save(sky);
     }
+    // move any parachute that was built across the end of a rainbow
+    let moved = false;
+    for (const c of Object.values(sky.clouds)) if (c.chute && c.links.includes(c.chute)) {
+      const free = Object.keys(DIRS).find(d => !c.links.includes(d));
+      if (free) c.chute = free; else delete c.chute;
+      moved = true;
+    }
+    if (moved) await save(sky);
   })();
   ready.catch(e => console.error("Sky storage failed:", e.message));
 
@@ -64,26 +100,19 @@ module.exports = function (app, requireAdmin, building) {
       const world = type === "spring" ? "surface" : "sky";
       if (!building[world]) return res.status(403).json({ error: "Building on the " + world + " is turned off." });
       const next = JSON.parse(JSON.stringify(sky)), k = x + "," + y;
-      const crowded = (cx, cy) => Object.keys(next.clouds).some(c => {
-        const [a, b] = c.split(",").map(Number);
-        return c !== cx + "," + cy && Math.abs(a - cx) <= 1 && Math.abs(b - cy) <= 1;
-      });
       if (type === "spring") {
         if (next.storms[k]) return fail("A thundercloud is overhead. Try another square.");
-        if (crowded(x, y)) return fail("There's a cloud too close overhead. Try another square.");
+        if (ground.sea(x, y)) return fail("A spring can't go in the sea.");
+        if (crowded(next, x, y)) return fail("There's a cloud too close overhead. Try another square.");
         next.springs[k] = true;
         next.clouds[k] = next.clouds[k] || { links: [], owner: me };
       } else if ((type === "rainbow" || type === "chute") && next.clouds[k] && DIRS[d]) {
         if (type === "chute") {
-          const owner = next.clouds[k].owner;
-          if (owner && owner !== me) return fail("Someone else built this cloud, so only they can put a parachute on it.");
+          if (!chuteSides(next, k, me).includes(d)) return fail("A parachute can't go there. It may be over the sea, across a rainbow, or on someone else's cloud.");
           next.clouds[k].chute = d;
         } else {
-          const [dx, dy, back] = DIRS[d], tx = x + dx * 2, ty = y + dy * 2, t = tx + "," + ty;
-          if (next.storms[t] || next.storms[(x + dx) + "," + (y + dy)]) return fail("A thundercloud is in the way.");
-          if (next.clouds[k].links.includes(d)) return fail("There's already a rainbow that way.");
-          if ((next.clouds[k].made || 0) >= 2) return fail("Two rainbows have already been built from this cloud.");
-          if (!next.clouds[t] && crowded(tx, ty)) return fail("There isn't room for a cloud that way.");
+          const [dx, dy, back] = DIRS[d], t = (x + dx * 2) + "," + (y + dy * 2), why = noRainbow(next, k, d);
+          if (why) return fail(why);
           next.clouds[t] = next.clouds[t] || { links: [], owner: me };
           next.clouds[k].made = (next.clouds[k].made || 0) + 1;
           next.clouds[k].links.push(d);
@@ -140,7 +169,10 @@ module.exports = function (app, requireAdmin, building) {
         delete next.clouds[k]; delete next.springs[k];
       } else if (action === "spring") next.springs[k] = true;
       else if (action === "nospring") delete next.springs[k];
-      else if (action === "chute" && DIRS[d]) cloud.chute = d;
+      else if (action === "chute" && DIRS[d]) {
+        if (cloud.links.includes(d)) return fail("A rainbow is on that side.");
+        cloud.chute = d;
+      }
       else if (action === "nochute") delete cloud.chute;
       else return fail("That isn't something you can do.");
       await save(next); sky = next;
@@ -149,4 +181,6 @@ module.exports = function (app, requireAdmin, building) {
   });
   app.put("/api/admin/sky", requireAdmin, admin(false));
   app.delete("/api/admin/sky", requireAdmin, admin(true));
+  // squares the sea mustn't cover: under springs and parachutes
+  return { keepDry: () => [...Object.keys(sky.springs), ...Object.keys(sky.clouds).filter(k => sky.clouds[k].chute)] };
 };
