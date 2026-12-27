@@ -4,7 +4,7 @@
   const NAMES = { n: "North", e: "East", s: "South", w: "West" };
   const CHOICES = { open: "Open grass", trees: "Trees", sea: "Large sea", cliff: "Cliff", house: "Houses" };
   const COLORS = { trees: "#1f5c2e", sea: "#0b5fa5", cliff: "#6f665c", house: "#c0392b" };
-  let squares = {}, stairs = [], chosen = null, size = 28, centred = false;
+  let squares = {}, springs = {}, stairs = [], chosen = null, size = 28, centred = false;
   const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
   const shape = (tag, attrs) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
 
@@ -14,7 +14,7 @@
   const zoomOut = el("button", { type: "button", textContent: "Zoom out", onclick: () => zoom(-8) });
   const refresh = el("button", { type: "button", textContent: "Refresh", onclick: () => load() });
   const section = el("section", {}, el("h2", { textContent: "Surface map" }),
-    el("p", { className: "muted", textContent: "Click any square to edit it. North is up. Light green is open grass, darker green has been built on, blue is sea and yellow dots are staircases. The position matches the label shown in the game." }),
+    el("p", { className: "muted", textContent: "Click any square to edit it. North is up. Light green is open grass, darker green has been built on, blue is sea yellow dots are staircases and red circles are springs. The position matches the label shown in the game." }),
     el("div", { className: "row" }, zoomIn, zoomOut, refresh), view, msg, editor);
   $("list").before(section);
   $("list").before(el("h2", { textContent: "Dungeon rooms" }));
@@ -43,7 +43,7 @@
   let bounds;
   function draw() {
     const wet = seaCells();
-    const points = [[0, 0], ...[...Object.keys(squares), ...wet].map(k => k.split(",").map(Number)), ...stairs.map(r => [r.x, r.y])];
+    const points = [[0, 0], ...[...Object.keys(squares), ...Object.keys(springs), ...wet].map(k => k.split(",").map(Number)), ...stairs.map(r => [r.x, r.y])];
     const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
     bounds = { x0: Math.min(...xs) - 3, x1: Math.max(...xs) + 3, y0: Math.min(...ys) - 3, y1: Math.max(...ys) + 3 };
     const w = bounds.x1 - bounds.x0 + 1, h = bounds.y1 - bounds.y0 + 1;
@@ -62,6 +62,10 @@
     }
     svg.append(...lines);
     for (const r of stairs) svg.append(shape("circle", { cx: (r.x - bounds.x0) * 10 + 5, cy: (bounds.y1 - r.y) * 10 + 5, r: 2.5, fill: "#f0c040", stroke: "#333", "stroke-width": 0.8, "pointer-events": "none" }));
+    for (const k in springs) {
+      const [x, y] = k.split(",").map(Number);
+      svg.append(shape("circle", { cx: (x - bounds.x0) * 10 + 5, cy: (bounds.y1 - y) * 10 + 5, r: 3.2, fill: "#e8483f", stroke: "#fff", "stroke-width": 1, "pointer-events": "none" }));
+    }
     if (chosen) svg.append(shape("rect", { x: (chosen[0] - bounds.x0) * 10, y: (bounds.y1 - chosen[1]) * 10, width: 10, height: 10, fill: "none", stroke: "#fff", "stroke-width": 1.5, "pointer-events": "none" }));
     const left = view.scrollLeft, top = view.scrollTop;
     view.replaceChildren(svg);
@@ -115,6 +119,13 @@
       onclick: () => { if (confirm("Remove everything on all four sides of this square?")) save("DELETE"); } });
     editor.hidden = false;
     editor.replaceChildren(el("h3", { textContent: `Square (${x}, ${y})` }), grid, el("div", { className: "row" }, ok, reset));
+    if (springs[x + "," + y]) editor.append(el("p", { textContent: "There is a spring here." }),
+      el("button", { type: "button", className: "danger", textContent: "Remove spring", onclick: async () => {
+        msg.textContent = "";
+        const { res, data } = await call("POST", "/api/admin/sky/cloud", { x, y, action: "nospring" });
+        if (!res.ok) { msg.textContent = data.error || "Couldn't remove the spring."; return; }
+        springs = data.springs; draw(); edit();
+      } }));
     const sources = seaSources(x, y);
     if (sources.length) { // a sea square has nothing of its own: offer to remove the sea that covers it
       const from = sources.map(s => `the ${NAMES[s.d].toLowerCase()} side of (${s.x}, ${s.y})`).join(" and ");
@@ -127,8 +138,8 @@
   async function load() {
     msg.textContent = "";
     try {
-      const [a, b] = await Promise.all(["/api/surface", "/api/staircases"].map(async u => { const r = await fetch(u); if (!r.ok) throw 0; return r.json(); }));
-      squares = a.squares; stairs = b.rooms; draw();
+      const [a, b, c] = await Promise.all(["/api/surface", "/api/staircases", "/api/sky"].map(async u => { const r = await fetch(u); if (!r.ok) throw 0; return r.json(); }));
+      squares = a.squares; stairs = b.rooms; springs = c.springs; draw();
     } catch { msg.textContent = "Couldn't load the surface."; }
   }
   // load the map once the password has been accepted

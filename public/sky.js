@@ -269,15 +269,14 @@ export function openSky(view, audio, from, landed) {
     }
     if (!any) return void (msg.textContent = "Nothing more can be built on this cloud.");
     held.clear(); target = null;
-    panel = buildPanel({ title: "Build from this cloud", hint: "Click a direction to choose a rainbow or a parachute.", spots, only: "chute",
+    panel = buildPanel({ title: "Build from this cloud", hint: "You can build from a cloud only once, so choose everything now: up to two rainbows and one parachute.", spots, only: "chute",
       onSave: async values => {
-        // parachute first: it's the way down if a rainbow is refused
-        for (const [type, want] of [["chute", "chute"], ["rainbow", "rainbow"]]) for (const d in DIRS) if (values[d] === want) {
-          sky = await post("/api/sky", { type, x: c.x, y: c.y, d }); draw(); sound.note(500, 1200, 0.6);
-        }
+        const sides = Object.fromEntries(Object.keys(DIRS).filter(d => values[d]).map(d => [d, values[d]]));
+        sky = await post("/api/sky", { x: c.x, y: c.y, sides }); draw(); sound.note(500, 1200, 0.6);
       } });
   };
-  fetch("/api/settings").then(r => r.json()).then(d => { build.hidden = !d.building.sky; }).catch(() => {});
+  let allowed = false;
+  fetch("/api/settings").then(r => r.json()).then(d => { allowed = d.building.sky; }).catch(() => {});
   msg.style.cssText = "background:#fff;border-radius:2px";
   ui.append(build, msg); view.container.append(ui);
   const title = document.getElementById("mapTitle"), oldTitle = title.textContent;
@@ -352,6 +351,7 @@ export function openSky(view, audio, from, landed) {
       else sound.puff(350, 0.15, 0.25); // soft cloud footstep
     }
     const c = nearest();
+    build.hidden = !allowed || !c || !(c.rainbowSides?.length || c.chuteSides?.length); // gone once a cloud is built on
     if (c && c.chute && fall < 0) {
       const [dx, dy] = DIRS[c.chute], d = Math.hypot(pos.x - c.x * CELL - dx * (R - 1), pos.z + c.y * CELL + dy * (R - 1));
       if (d > 1.8) armed = true;

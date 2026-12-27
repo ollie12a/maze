@@ -447,25 +447,26 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
   const gotSprings = fetch("/api/sky").then(r => r.json()).then(d => { springList = d.springs || {}; cellKey = ""; }).catch(() => {});
   let canBuild = false; // the admin can turn building off
   build.hidden = true;
-  fetch("/api/settings").then(r => r.json()).then(d => { canBuild = d.building.surface; build.hidden = !canBuild; }).catch(() => {});
+  fetch("/api/settings").then(r => r.json()).then(d => { canBuild = d.building.surface; cellKey = ""; }).catch(() => {});
   build.onclick = () => {
     build.blur();
     if (panel) panel.close();
-    const [x, y] = here, k = x + "," + y, built = !!squares[k];
+    const [x, y] = here, k = x + "," + y;
+    if (squares[k] || springList[k]) return;
     const spots = {};
     for (const d in DIRS) {
-      const [dx, dy, back] = DIRS[d], other = squares[(x + dx) + "," + (y + dy)], now = sideAt(x, y, d);
-      spots[d] = built || other ? { locked: SIDE_NAMES[d] + ": " + CHOICES[built ? now : other[back]].toLowerCase() }
+      const [dx, dy, back] = DIRS[d], other = squares[(x + dx) + "," + (y + dy)];
+      spots[d] = other ? { locked: SIDE_NAMES[d] + ": " + CHOICES[other[back]].toLowerCase() }
         : { choices: Object.entries(CHOICES).map(([v, text]) => [v, text.toLowerCase()]), value: "open" };
     }
-    const noSpring = springList[k] ? "Spring already here" : seaCells.has(k) || staircases.some(r => r.x === x && r.y === y) ? "No spring here" : "";
+    const noSpring = seaCells.has(k) || staircases.some(r => r.x === x && r.y === y) ? "No spring here" : "";
     spots.c = noSpring ? { locked: noSpring } : { choices: [["", "No spring"], ["spring", "Spring"]], value: "" };
     held.clear(); target = null;
     panel = buildPanel({ title: "Build on square (" + x + ", " + y + ")",
-      hint: "Click a direction to change what's on that side. Click the middle to add a spring to the sky.", spots,
+      hint: "You can build on a square only once, so choose everything now. Directions set the sides; the middle adds a spring.", spots,
       onSave: async v => {
         const sides = {}; for (const d in DIRS) sides[d] = spots[d].locked ? "open" : v[d];
-        const changed = !built && Object.values(sides).some(s => s !== "open");
+        const changed = Object.values(sides).some(s => s !== "open");
         if (!changed && v.c !== "spring") throw new Error("Choose something to build first.");
         const floods = changed && Object.keys(DIRS).some(d => {
           const [dx, dy] = DIRS[d];
@@ -475,8 +476,9 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
           });
         });
         if (floods) throw new Error("A sea there would flood a staircase. Choose another side.");
-        if (changed) { squares = (await post("/api/surface", { x, y, sides })).squares; cellKey = ""; }
-        if (v.c === "spring") { springList = (await post("/api/sky", { type: "spring", x, y })).springs; springReady = false; cellKey = ""; }
+        const saved = await post("/api/surface", { x, y, sides, spring: v.c === "spring" });
+        squares = saved.squares; if (saved.springs) { springList = saved.springs; springReady = false; }
+        cellKey = "";
       } });
   };
   const gotSquares = fetch("/api/surface").then(r => r.json()).then(d => { squares = d.squares || {}; cellKey = ""; })
@@ -645,7 +647,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
       world.userData.sails = []; world.traverse(o => { if (o.name.includes("fan")) world.userData.sails.push(o); });
       label.textContent = "Surface (" + cx + ", " + cy + ")";
       showAddress("surface", cx, cy, startRoom.id, () => !finished && here[0] === cx && here[1] === cy);
-      build.hidden = !canBuild;
+      build.hidden = !canBuild || !!squares[cx + "," + cy] || !!springList[cx + "," + cy]; // one build per square
       drawMap(cx, cy, springList);
     }
     const swing = walked > 0.001 ? Math.sin(stride * 2.6) * 0.75 : 0;
