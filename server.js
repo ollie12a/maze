@@ -162,9 +162,17 @@ function neighbour(x, y, d) {
 // A "growth point" is an unbuilt path that someone could really build a room at:
 // the spot beyond it must have at least one side that isn't walled off or already taken,
 // otherwise a room built there would be a pocket with nowhere to go.
+// The ids of every room you can walk to through doors from the given rooms.
+// Rooms the admin built off on their own aren't reachable from the entrance.
+function reachable(from = [db.start]) {
+  const found = new Set(from);
+  for (const id of found) for (const next of Object.values(db.rooms[id].exits)) if (next && db.rooms[next]) found.add(next);
+  return found;
+}
+
 function growthPoints() {
   let count = 0;
-  for (const r of Object.values(db.rooms)) {
+  for (const r of [...reachable()].map(id => db.rooms[id])) {
     for (const [d, target] of Object.entries(r.exits)) {
       if (target !== null) continue;
       const nx = r.x + DELTA[d][0], ny = r.y + DELTA[d][1];
@@ -270,7 +278,8 @@ app.get("/api/models", (_req, res) => res.json({ models }));
 // Places a quest item can go: built rooms, plus empty squares that building from an open path could reach.
 function questSpots() {
   const rooms = Object.values(db.rooms), MARGIN = 11;   // a little more than the quest distance
-  if (!settings.building.dungeon && rooms.length > 1) return rooms.map(r => ({ x: r.x, y: r.y }));
+  const linked = [...reachable()].map(id => db.rooms[id]);
+  if (!settings.building.dungeon) return linked.map(r => ({ x: r.x, y: r.y }));
   const xs = rooms.map(r => r.x), ys = rooms.map(r => r.y);
   const minX = Math.min(...xs) - MARGIN, maxX = Math.max(...xs) + MARGIN;
   const minY = Math.min(...ys) - MARGIN, maxY = Math.max(...ys) + MARGIN;
@@ -279,9 +288,9 @@ function questSpots() {
     if (x < minX || x > maxX || y < minY || y > maxY || byPos.has(key(x, y)) || seen.has(key(x, y))) return;
     seen.add(key(x, y)); todo.push({ x, y });
   };
-  for (const r of rooms) for (const [d, target] of Object.entries(r.exits)) if (target === null) visit(r.x + DELTA[d][0], r.y + DELTA[d][1]);
+  for (const r of linked) for (const [d, target] of Object.entries(r.exits)) if (target === null) visit(r.x + DELTA[d][0], r.y + DELTA[d][1]);
   for (let i = 0; i < todo.length; i++) for (const d of DIRS) visit(todo[i].x + DELTA[d][0], todo[i].y + DELTA[d][1]);
-  return [...rooms.map(r => ({ x: r.x, y: r.y })), ...todo];
+  return [...linked.map(r => ({ x: r.x, y: r.y })), ...todo];
 }
 app.get("/api/spots", (_req, res) => res.json({ spots: questSpots() }));
 
@@ -366,7 +375,10 @@ function requireAdmin(req, res, next) {
 }
 
 app.get("/api/admin/rooms", requireAdmin, (_req, res) => {
+  const byDoors = reachable();
+  const byStairs = reachable(Object.values(db.rooms).filter(r => r.style && r.style.feature === "staircase").map(r => r.id));
   const rooms = Object.values(db.rooms).sort((a, b) => b.createdAt - a.createdAt).map(r => ({
+    reach: byDoors.has(r.id) ? "doors" : byStairs.has(r.id) ? "stairs" : "none",
     id: r.id, x: r.x, y: r.y, name: r.name, description: r.description, style: cleanStyle(r.style),
     createdAt: r.createdAt, isStart: r.id === db.start, exits: r.exits
   }));
@@ -404,15 +416,10 @@ app.delete("/api/admin/rooms/:id", requireAdmin, mutate(req => {
   if (!target) return fail(404, "No such room.");
   if (target.id === db.start) return fail(400, "The entrance can't be deleted.");
 
-  // Which rooms can still be reached from the entrance without going through the target?
-  const reached = new Set([db.start]), queue = [db.start];
-  while (queue.length) {
-    const r = db.rooms[queue.pop()];
-    for (const next of Object.values(r.exits)) {
-      if (next && next !== target.id && db.rooms[next] && !reached.has(next)) { reached.add(next); queue.push(next); }
-    }
-  }
-  const doomed = Object.keys(db.rooms).filter(id => !reached.has(id)); // includes the target
+  // Which rooms would this deletion cut off from the entrance? Rooms that were already separate stay.
+  const before = reachable(), after = new Set([db.start]);
+  for (const id of after) for (const next of Object.values(db.rooms[id].exits)) if (next && next !== target.id && db.rooms[next]) after.add(next);
+  const doomed = [target.id, ...[...before].filter(id => id !== target.id && !after.has(id))];
   const cut = doomed.length - 1;
   if (cut > 0 && req.query.cascade !== "1") {
     return { status: 409, body: { error: "Rooms beyond this one would be cut off.", cutOff: cut } };
@@ -468,10 +475,6 @@ app.put("/api/admin/dungeon", requireAdmin, mutate(req => {
       if (want === "open") room.exits[d] = null; else delete room.exits[d];
     }
   }
-  // every room must still be reachable from the entrance
-  const reached = new Set([db.start]), todo = [db.start];
-  while (todo.length) for (const id of Object.values(db.rooms[todo.pop()].exits)) if (id && !reached.has(id)) { reached.add(id); todo.push(id); }
-  if (reached.size < Object.keys(db.rooms).length) return undo(400, "That would cut a room off from the entrance. A new room needs at least one door, and don't wall off the only way to a room.");
   if (settings.building.dungeon && before > 0 && growthPoints() < 1) return undo(400, "Visitor building is on, so leave at least one open path somewhere (or turn building off).");
   return { body: { ok: true, id: room.id }, changes: { upsert: [...changed] } };
 }));

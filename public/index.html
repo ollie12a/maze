@@ -784,7 +784,8 @@ async function ensureTarget() {
   if (questDone()) return;
   const { spots } = await api("/api/spots"), t = quest.target;
   if (t && spots.some(s => s.x === t.x && s.y === t.y)) return;
-  const others = spots.filter(s => s.x !== current.x || s.y !== current.y);
+  let others = spots.filter(s => s.x !== current.x || s.y !== current.y);
+  if (!others.length) others = spots; // a one-room maze: the item has to be here
   const off = s => Math.abs(Math.abs(s.x - current.x) + Math.abs(s.y - current.y) - QUEST_DISTANCE);
   const best = Math.min(...others.map(off)), near = others.filter(s => off(s) === best);
   quest.target = near[Math.floor(Math.random() * near.length)] || null;
