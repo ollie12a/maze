@@ -758,24 +758,27 @@ async function start() {
   const { id } = await api("/api/start");
   go(id);
 }
-// Above ground the address looks like #surface,x,y,roomId or #sky,x,y,roomId (the room is the staircase you came up).
-const ABOVE = /^#(surface|sky),(-?\d+),(-?\d+),([\w-]+)$/;
+// Above ground the address is a code too. Ask the server which square it stands for (null = it's a room).
+const placeFor = id => api("/api/places/" + encodeURIComponent(id)).then(d => d.place).catch(() => null);
 // Back and Forward. Reloading is the simplest way to rebuild the surface or sky cleanly.
-window.addEventListener("popstate", () => {
-  if (ABOVE.test(location.hash)) return location.reload();
-  const id = location.hash.slice(1); id ? go(id) : start();
+window.addEventListener("popstate", async () => {
+  const id = location.hash.slice(1);
+  if (!id) return start();
+  if (await placeFor(id)) return location.reload();
+  go(id);
 });
 // Show whatever the address points to, when the page first loads.
 async function openAddress() {
-  const above = location.hash.match(ABOVE);
-  if (!above) return location.hash.slice(1) ? go(location.hash.slice(1)) : start();
-  const [, world, x, y, id] = above;
-  await go(id, { replace: true });
+  const hash = location.hash.slice(1);
+  if (!hash) return start();
+  const place = await placeFor(hash);
+  if (!place) return go(hash);
+  await go(place.room, { replace: true });
   // The surface and sky still have to be earned: without all three items you stay in the dungeon.
   if (!current || !view || !questDone()) return;
   view.mode = "surface"; view.surfaceOn = true;
   const { openSurface } = await import("/surface.js");
-  openSurface(view, audio, { x: Number(x), y: Number(y), sky: world === "sky", music: current.style.music || "none" });
+  openSurface(view, audio, { x: place.x, y: place.y, sky: place.world === "sky", music: current.style.music || "none" });
 }
 
 // ---- sound: footsteps, pickups and the music chosen for each room (see music.js) -----------

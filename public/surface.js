@@ -3,7 +3,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
-import { openSky, skySound, builder } from "/sky.js";
+import { openSky, skySound, builder, showAddress } from "/sky.js";
 
 const CELL = 10, HALF = 5, SPEED = 4.5, VIEW = 3;
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
@@ -650,7 +650,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
       world = buildLand(cx, cy); scene.add(world); drawWells(); drawSprings();
       world.userData.sails = []; world.traverse(o => { if (o.name.includes("fan")) world.userData.sails.push(o); });
       label.textContent = "Surface (" + cx + ", " + cy + ")";
-      history.replaceState(null, "", `#surface,${cx},${cy},${startRoom.id}`); // so a reload brings you back here
+      showAddress("surface", cx, cy, startRoom.id, () => !finished && here[0] === cx && here[1] === cy);
       build.hidden = !canBuild || !!squares[cx + "," + cy]; panel.style.display = "none";
       drawMap(cx, cy, startX, startY);
     }

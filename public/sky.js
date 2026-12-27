@@ -84,6 +84,21 @@ function landBelow(squares, cx, cy) {
   return land;
 }
 
+// Puts this square's code in the address bar (the server hands them out), so a reload brings you back.
+// stillThere() stops a slow reply from overwriting the address after you've moved on.
+const addresses = new Map();
+export async function showAddress(world, x, y, room, stillThere) {
+  const key = [world, x, y, room].join();
+  try {
+    if (!addresses.has(key)) {
+      const res = await fetch("/api/places", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ world, x, y, room }) });
+      if (!res.ok) return;
+      addresses.set(key, (await res.json()).id);
+    }
+    if (stillThere()) history.replaceState(null, "", "#" + addresses.get(key));
+  } catch {} // offline: the address just stays as it was
+}
+
 // Call: openSky(view, audio, {x, y}, landed). landed({x, y}) runs after a parachute ride.
 export function openSky(view, audio, from, landed) {
   const sound = skySound(audio ? audio.prefs : { sfx: true });
@@ -290,7 +305,8 @@ export function openSky(view, audio, from, landed) {
     }
     if (cell !== here().join()) {
       cell = here().join(); if (land) draw();
-      if (fall < 0) history.replaceState(null, "", `#sky,${cell},${view.data.id}`); // so a reload brings you back here
+      const now = cell, [x, y] = here();
+      if (fall < 0) showAddress("sky", x, y, view.data.id, () => !done && fall < 0 && cell === now);
     }
     const swing = walked ? Math.sin(stride * 2.6) * 0.75 : 0;
     legL.rotation.x = swing; legR.rotation.x = -swing; armL.rotation.x = -swing; armR.rotation.x = swing;
