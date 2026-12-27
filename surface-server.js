@@ -1,5 +1,5 @@
 // Saves what visitors build above ground. Uses Postgres if DATABASE_URL is set, otherwise surface.json.
-const fs = require("fs"), path = require("path");
+const fs = require("fs"), path = require("path"), crypto = require("crypto");
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
 const TYPES = ["open", "trees", "sea", "cliff", "house"];
 
@@ -58,6 +58,41 @@ module.exports = function (app, requireAdmin, building) {
     }
     return [...check].some(k => !wetAfter.has(k) && !wetBefore.has(k) && canRoam(before, wetBefore, k) && !canRoam(after, wetAfter, k));
   }
+
+  // Addresses for places above ground: a random code, like a room's, so nobody can type their way to a square.
+  const placeFile = path.join(__dirname, "places.json");
+  const places = new Map(), codes = new Map(), made = new Map(); // code -> place, place -> code, IP -> recent times
+  const remember = (id, p) => { places.set(id, p); codes.set([p.world, p.x, p.y, p.room].join(), id); };
+  let placeQueue = ready.then(async () => {
+    if (pool) {
+      await pool.query("CREATE TABLE IF NOT EXISTS places (id text PRIMARY KEY, data jsonb NOT NULL)");
+      for (const r of (await pool.query("SELECT * FROM places")).rows) remember(r.id, r.data);
+    } else if (fs.existsSync(placeFile)) for (const [id, p] of Object.entries(JSON.parse(fs.readFileSync(placeFile, "utf8")))) remember(id, p);
+  });
+  const placesReady = placeQueue;
+  placesReady.catch(e => console.error("Place storage failed:", e.message));
+  app.get("/api/places/:id", async (req, res) => {
+    try { await placesReady; res.json({ place: places.get(req.params.id) || null }); } catch { res.status(500).json({ error: "Couldn't load that place." }); }
+  });
+  app.post("/api/places", (req, res) => {
+    placeQueue = placeQueue.then(async () => {
+      await placesReady;
+      const { world, x, y, room } = req.body || {};
+      const near = n => Number.isInteger(n) && Math.abs(n) <= 10000;
+      if (!["surface", "sky"].includes(world) || !near(x) || !near(y) || !/^[\w-]{1,40}$/.test(room)) return res.status(400).json({ error: "That isn't a valid spot." });
+      let id = codes.get([world, x, y, room].join());
+      if (!id) { // first visit to this square: give it a code for good
+        const recent = (made.get(req.ip) || []).filter(t => Date.now() - t < 3600e3);
+        if (recent.length >= 1000) return res.status(429).json({ error: "Too many new places. Try again later." });
+        id = crypto.randomBytes(5).toString("hex");
+        const place = { world, x, y, room };
+        if (pool) await pool.query("INSERT INTO places VALUES ($1, $2)", [id, JSON.stringify(place)]);
+        remember(id, place); made.set(req.ip, [...recent, Date.now()]);
+        if (!pool) fs.writeFileSync(placeFile, JSON.stringify(Object.fromEntries(places)));
+      }
+      res.json({ id });
+    }).catch(e => { console.error(e); res.status(500).json({ error: "Couldn't save." }); });
+  });
 
   app.get("/api/surface", async (_req, res) => {
     try { await ready; res.json({ squares }); } catch { res.status(500).json({ error: "The surface couldn't load." }); }
