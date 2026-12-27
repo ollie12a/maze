@@ -3,7 +3,7 @@ const fs = require("fs"), path = require("path"), crypto = require("crypto");
 const DIRS = { n: [0, 1, "s"], e: [1, 0, "w"], s: [0, -1, "n"], w: [-1, 0, "e"] };
 const TYPES = ["open", "trees", "sea", "cliff", "house"];
 
-module.exports = function (app, requireAdmin, building, keepDry) {
+module.exports = function (app, requireAdmin, building, above) {
   const file = path.join(__dirname, "surface.json");
   let pool = null, squares = {}, queue = Promise.resolve();
   const builds = new Map();
@@ -128,11 +128,11 @@ module.exports = function (app, requireAdmin, building, keepDry) {
     if (!building.surface) return res.status(403).json({ error: "Building on the surface is turned off." });
     queue = queue.then(async () => {
       await ready;
-      const { x, y, sides } = req.body || {};
+      const { x, y, sides, spring } = req.body || {};
       const fail = error => res.status(400).json({ error });
       if (!Number.isInteger(x) || !Number.isInteger(y) || Math.abs(x) > 10000 || Math.abs(y) > 10000 || !sides) return fail("That isn't a valid spot.");
       const pos = x + "," + y, clean = {};
-      if (squares[pos]) return fail("Someone has already built here.");
+      if (squares[pos] || above.hasSpring(pos)) return fail("Someone has already built here.");
       for (const [d, [dx, dy, back]] of Object.entries(DIRS)) {
         const other = squares[(x + dx) + "," + (y + dy)];
         clean[d] = other ? other[back] : TYPES.includes(sides[d]) ? sides[d] : "open";
@@ -143,17 +143,27 @@ module.exports = function (app, requireAdmin, building, keepDry) {
         for (let out = 1; out <= 10; out++) for (let across = -4; across <= 5; across++)
           {
           const c = (x + dx * out + dy * across) + "," + (y + dy * out + dx * across);
-          if (squares[c] || keepDry().includes(c)) return fail("A sea there would flood something already built (or a spring or parachute landing). Choose another side.");
+          if (squares[c] || above.keepDry().includes(c)) return fail("A sea there would flood something already built (or a spring or parachute landing). Choose another side.");
         }
       }
-      if (trapsSomeone(squares, { ...squares, [pos]: clean }, pos)) return fail("That would shut someone in. Leave another side open onto land.");
+      // a side shared with a built neighbour isn't something this visitor chose
+      const changed = Object.entries(DIRS).some(([d, [dx, dy]]) => !squares[(x + dx) + "," + (y + dy)] && clean[d] !== "open");
+      if (!changed && spring !== true) return fail("Choose something to build first.");
+      if (changed && trapsSomeone(squares, { ...squares, [pos]: clean }, pos)) return fail("That would shut someone in. Leave another side open onto land.");
       const recent = (builds.get(req.ip) || []).filter(t => Date.now() - t < 3600e3);
       if (recent.length >= 20) return res.status(429).json({ error: "You've built a lot this hour. Try again later." });
-      if (pool) await pool.query("INSERT INTO surface VALUES ($1, $2)", [pos, JSON.stringify(clean)]);
-      squares[pos] = clean;
-      if (!pool) fs.writeFileSync(file, JSON.stringify(squares));
+      let springs;
+      if (spring === true) {
+        try { springs = await above.addSpring(x, y, req.get("x-builder")); }
+        catch (e) { if (e.visitor) return fail(e.message); throw e; }
+      }
+      if (changed) {
+        if (pool) await pool.query("INSERT INTO surface VALUES ($1, $2)", [pos, JSON.stringify(clean)]);
+        squares[pos] = clean;
+        if (!pool) fs.writeFileSync(file, JSON.stringify(squares));
+      }
       builds.set(req.ip, [...recent, Date.now()]);
-      res.json({ squares });
+      res.json({ squares, springs });
     }).catch(e => { console.error(e); res.status(500).json({ error: "Couldn't save. Please try again." }); });
   });
   return { ready, sea: (x, y) => seaCells(squares).has(x + "," + y) };

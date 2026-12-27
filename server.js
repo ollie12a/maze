@@ -489,7 +489,8 @@ app.get("/api/staircases", (_req, res) => res.json({ rooms: Object.values(db.roo
   .map(r => ({ id: r.id, x: r.x, y: r.y })) }));
 settings = require("./settings-server")(app, requireAdmin);
 let skyApi = null;
-const ground = require("./surface-server")(app, requireAdmin, settings.building, () => skyApi ? skyApi.keepDry() : []);
+const ground = require("./surface-server")(app, requireAdmin, settings.building, {
+  keepDry: () => skyApi.keepDry(), hasSpring: k => skyApi.hasSpring(k), addSpring: (x, y, token) => skyApi.addSpring(x, y, token) });
 // the sky needs to know where the sea is (squares with a staircase stay dry)
 const hasStairs = (x, y) => Object.values(db.rooms).some(r => r.style && r.style.feature === "staircase" && mainSquare(corridorOf(r)) === r && r.x === x && r.y === y);
 skyApi = require("./sky-server")(app, requireAdmin, settings.building, { ready: ground.ready, sea: (x, y) => ground.sea(x, y) && !hasStairs(x, y) });
