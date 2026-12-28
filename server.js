@@ -486,9 +486,14 @@ function mainSquare(cells) {
 }
 // Digging down from the surface: a new room directly below that square, with a staircase back up.
 app.get("/api/dug", (_req, res) => res.json({ open: !!settings.building.dungeon, taken: Object.values(db.rooms).map(r => key(r.x, r.y)) }));
+app.get("/api/dig", (req, res) => {
+  const x = Math.trunc(Number(req.query.x)) || 0, y = Math.trunc(Number(req.query.y)) || 0;
+  res.json({ around: Object.fromEntries(DIRS.map(d => [d, neighbour(x, y, d).status])),
+    rooms: Object.values(db.rooms).filter(r => Math.abs(r.x - x) <= 3 && Math.abs(r.y - y) <= 3).map(r => ({ x: r.x, y: r.y, exits: r.exits })) });
+});
 app.post("/api/dig", mutate(req => {
   if (!settings.building.dungeon) return fail(403, "Building in the dungeon is turned off.");
-  const { x, y, name, description, style } = req.body || {};
+  const { x, y, name, description, style, openExits } = req.body || {};
   if (![x, y].every(n => Number.isInteger(n) && Math.abs(n) <= 500)) return fail(400, "You can't dig there.");
   if (byPos.has(key(x, y))) return fail(409, "There's already a room down there.");
   const cleanName = String(name || "").trim().slice(0, LIMITS.name);
@@ -499,7 +504,7 @@ app.post("/api/dig", mutate(req => {
   for (const d of DIRS) {
     const n = neighbour(x, y, d);
     if (n.status === "join") { exits[d] = n.room.id; joins.push([d, n.room]); }
-    else if (n.status === "free") exits[d] = null;
+    else if (n.status === "free" && Array.isArray(openExits) && openExits.includes(d)) exits[d] = null;
   }
   const room = { id: crypto.randomBytes(5).toString("hex"), x, y, name: cleanName, description: cleanDesc, exits,
     style: cleanStyle({ ...style, run: "", feature: "staircase" }), createdAt: Date.now() };

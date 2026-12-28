@@ -21,6 +21,21 @@ module.exports = function (app, requireAdmin, building, above) {
   })();
   ready.catch(e => console.error("Surface storage failed:", e.message));
 
+  // Other squares whose house sides touch this square's, directly or through more houses
+  function villageSquares(all, pos) {
+    const edges = Object.entries(all).flatMap(([k, q]) => {
+      const [x, y] = k.split(",").map(Number);
+      return Object.entries(DIRS).filter(([d]) => q[d] === "house").map(([, [dx, dy]]) =>
+        ({ k, ends: [-1, 1].map(t => (2 * x + dx + t * dy) + "," + (2 * y + dy + t * dx)) }));
+    });
+    const group = edges.filter(e => e.k === pos), points = new Set(group.flatMap(e => e.ends));
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const e of edges) if (!group.includes(e) && e.ends.some(p => points.has(p))) { group.push(e); e.ends.forEach(p => points.add(p)); grew = true; }
+    }
+    return [...new Set(group.map(e => e.k))].filter(k => k !== pos);
+  }
+
   // The squares under water: the same flooding rule as the game.
   function seaCells(all) {
     const wet = new Set();
@@ -117,6 +132,10 @@ module.exports = function (app, requireAdmin, building, above) {
         if (name && Object.values(next).includes(type)) next[field] = name;
       }
       if (!reset) changed[pos] = next;
+      if (!reset && next.village) for (const k of villageSquares({ ...squares, ...changed }, pos)) {
+        const { village, ...rest } = changed[k] || squares[k];
+        if (village) changed[k] = rest;
+      }
       if (pool) {
         if (reset) await pool.query("DELETE FROM surface WHERE pos = $1", [pos]);
         for (const [k, v] of Object.entries(changed))
@@ -151,6 +170,7 @@ module.exports = function (app, requireAdmin, building, above) {
         if (!isClean(name, blocklist)) return fail("That name includes a word that isn't allowed here. Please reword it.");
         clean[field] = name;
       }
+      if (clean.village && villageSquares({ ...squares, [pos]: clean }, pos).some(k => squares[k].village)) delete clean.village;
       // a new sea may not cover anything that's already built
       for (const [d, [dx, dy]] of Object.entries(DIRS)) {
         if (clean[d] !== "sea" || squares[(x + dx) + "," + (y + dy)]) continue;
