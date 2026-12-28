@@ -142,6 +142,7 @@
       <ul class="qitems" id="questItems"></ul>
       <p class="qtext"><svg id="questArrow" width="30" height="30" viewBox="-15 -15 30 30" aria-hidden="true"><polygon points="0,-12 8,9 0,4 -8,9" fill="#e0a043" stroke="#7a4b00" stroke-width="1.5"/></svg><span id="questText"></span></p>
       <p class="qmsg" id="questMsg" role="status"></p>
+      <button type="button" class="linkbtn" id="questReset" hidden>Start the quest again</button>
     </div>
   </section>
   </div>
@@ -546,7 +547,49 @@ function buildCompass(enterDir, around) {
 }
 const readExits = () => [...$("cpick").querySelectorAll('.cp[data-state="open"]')].map(b => b.dataset.dir);
 
+let digAt = null; // set while the form is being used to dig down from the surface
+async function buildMap(x, y) { // the rooms around the one being built, so you can see where doors will lead
+  let box = $("buildMap");
+  if (!box) { box = document.createElement("div"); box.id = "buildMap"; $("buildTitle").after(box); }
+  box.replaceChildren();
+  const data = await api(`/api/dig?x=${x}&y=${y}`);
+  const map = svg("svg", { viewBox: "-70 -70 140 140", width: 220, height: 220, role: "img", "aria-label": "Dungeon rooms around the one you are building", style: "background:#2d3336;max-width:100%" });
+  for (const r of data.rooms) {
+    const px = (r.x - x) * 20, py = (y - r.y) * 20;
+    for (const [d, t] of Object.entries(r.exits)) map.append(svg("line", { x1: px, y1: py, x2: px + STEP[d][0] * 10, y2: py - STEP[d][1] * 10, stroke: t ? "#cdbf9f" : "#e0a043", "stroke-width": 4, "stroke-dasharray": t ? "none" : "3 2" }));
+    map.append(svg("rect", { x: px - 6, y: py - 6, width: 12, height: 12, fill: "#cdbf9f" }));
+  }
+  map.append(svg("rect", { x: -7, y: -7, width: 14, height: 14, fill: "none", stroke: "#fff", "stroke-width": 2.5 }));
+  const note = document.createElement("p"); note.className = "legend"; note.textContent = "North is up. The white square is your new room; dashed amber paths are unbuilt.";
+  box.replaceChildren(map, note);
+  return data;
+}
+function setDigging(on) { // a dug room is a single square with a staircase
+  $("rlen").previousElementSibling.hidden = $("rlen").hidden = on;
+  document.querySelectorAll('input[name="feature"]').forEach(r => { r.disabled = on && r.value !== "staircase"; if (on && r.value === "staircase") r.checked = true; });
+  if (on) updatePreview();
+}
+async function openDigger(x, y, done) {
+  const data = await buildMap(x, y);
+  digAt = { x, y, done }; deadEndOk = true;
+  document.body.classList.add("building");
+  $("buildTitle").textContent = `Dig a room below (${x}, ${y})`;
+  $("rname").value = ""; $("rdesc").value = ""; $("err").textContent = ""; $("note").textContent = "";
+  $("rlen").value = "1";
+  buildCompass(null, data.around);
+  initDesign(); setDigging(true);
+  $("build").hidden = false; scrollTo(0, 0); $("rname").focus({ preventScroll: true });
+}
+function closeDigger() {
+  digAt = null; setDigging(false);
+  document.body.classList.remove("building"); $("build").hidden = true;
+  if (previewView) previewView.setActive(false);
+  if (audio) audio.setMusic("none");
+}
+
 function openBuilder(dir) {
+  digAt = null; setDigging(false);
+  buildMap(current.x + STEP[dir][0], current.y + STEP[dir][1]).catch(() => {});
   if (view) { view.setInputEnabled(false); view.setActive(false); }   // the room view rests while you design
   buildDir = dir;
   $("rlen").value = "1";
@@ -710,6 +753,7 @@ function initDesign() {
 }
 
 $("cancel").onclick = () => {
+  if (digAt) return closeDigger();
   document.body.classList.remove("building");
   $("build").hidden = true; if (previewView) previewView.setActive(false); if (view) { view.setActive(true); view.cancelUnbuilt(); }
   if (audio) audio.setMusic(current.style.music || "none");   // back to this room's own music
@@ -719,6 +763,15 @@ $("build").onsubmit = async e => {
   e.preventDefault();
   if (saving) return;
   const openExits = readExits();
+  if (digAt) {
+    saving = true; $("err").textContent = "";
+    try {
+      const { x, y, done } = digAt;
+      const made = await api("/api/dig", { x, y, name: $("rname").value, description: $("rdesc").value, style: readStyle(), openExits });
+      closeDigger(); done(made.id);
+    } catch (err) { $("err").textContent = err.message; }
+    saving = false; return;
+  }
   if (!deadEndOk && !openExits.length) { $("err").textContent = "Leave at least one path open so the maze can keep growing."; return; }
   const fromDir = buildDir, btn = $("build").querySelector('[type="submit"]');
   const busy = on => {
@@ -829,6 +882,7 @@ const itemCell = () => (!questDone() && quest.target && current) ? (current.cell
 const itemHere = () => itemCell() ? ITEMS[quest.stage].key : null;
 
 function updateQuestUI() {
+  $("questReset").hidden = !questDone();
   $("questItems").replaceChildren(...ITEMS.map((it, i) => {
     const li = document.createElement("li");
     li.className = i < quest.stage ? "got" : i === quest.stage ? "now" : "";
@@ -859,6 +913,15 @@ async function collectItem() {
   if (view) { view.toast(msg, 6000); view.setUnlocked(questDone()); }
   updateQuestUI(); drawMap();
 }
+$("questReset").onclick = async () => {
+  if (view && view.mode === "surface") { $("questMsg").textContent = "Head back underground to start the quest again."; return; }
+  if (!confirm("Are you sure you want to start the quest again? The hatches will be sealed until you find all three items.")) return;
+  quest = { stage: 0, target: null }; saveQuest(); $("questMsg").textContent = "";
+  await ensureTarget();
+  if (view) { view.setUnlocked(false); view.setRoom(current, { item: itemHere() }); }
+  updateQuestUI(); drawMap();
+};
+
 // ---- 3D view (falls back to the flat picture and buttons if anything goes wrong) ------------
 const REDUCED_MOTION = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let view = null, previewView = null;
@@ -881,6 +944,7 @@ try {
     $("stage").hidden = false; $("scene").style.display = "none"; $("hint").hidden = false; document.body.classList.add("has3d");
     // a second, non-interactive copy of the room for the build form's live preview
     view.setUnlocked(questDone());
+    view.openDigger = openDigger; // the surface uses this for "Dig down"
     previewView = new RoomView($("previewStage"), { walls: WALLS, lights: LIGHTS, models: MODELS, pictureColors: PICTURE_COLORS, preview: true });
     previewView.setActive(false);
     $("previewStage").hidden = false; $("previewScene").style.display = "none";

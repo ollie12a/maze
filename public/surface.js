@@ -295,20 +295,31 @@ function inland(x, y, d) {
   const [dx, dy] = DIRS[d], own = seaCells.has(x + "," + y), other = seaCells.has((x + dx) + "," + (y + dy));
   return own && other ? null : other ? -2.2 : own ? 2.2 : 0;
 }
-// each named sea, placed a few squares out from its shore
-function namedSeas() {
-  return Object.entries(squares).filter(([, q]) => q.seaName).flatMap(([k, q]) => {
-    const [x, y] = k.split(",").map(Number), d = Object.keys(DIRS).find(d => q[d] === "sea");
-    return d ? [{ name: q.seaName, x: x + DIRS[d][0] * 4, y: y + DIRS[d][1] * 4 }] : [];
-  });
+// named seas touching this square
+function seaNames(cx, cy) {
+  const near = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].map(([i, j]) => [cx + i, cy + j]).filter(([x, y]) => seaCells.has(x + "," + y));
+  return Object.entries(squares).filter(([k, q]) => q.seaName && near.some(([x, y]) => {
+    const [sx, sy] = k.split(",").map(Number);
+    return Object.entries(DIRS).some(([d, [dx, dy]]) => {
+      const out = (x - sx) * dx + (y - sy) * dy, across = (x - sx) * dy + (y - sy) * dx;
+      return q[d] === "sea" && out >= 1 && out <= 10 && across >= -4 && across <= 5;
+    });
+  })).map(([, q]) => q.seaName);
 }
-function sign(text, x, y, z) { // a floating name board
-  const c = document.createElement("canvas"); c.width = 512; c.height = 96;
-  const g = c.getContext("2d"); g.fillStyle = "#3b2a1a"; g.fillRect(0, 0, 512, 96);
-  g.fillStyle = "#ffdf9a"; g.font = "bold 44px Georgia, serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(text, 256, 50, 480);
-  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map })); s.position.set(x, y, z); s.scale.set(5, 0.94, 1);
-  return s;
+// 5: house sides that touch make one village
+function villageAt(cx, cy) {
+  const edges = Object.entries(squares).flatMap(([k, q]) => {
+    const [x, y] = k.split(",").map(Number);
+    return Object.entries(DIRS).filter(([d]) => q[d] === "house").map(([, [dx, dy]]) => ({ k,
+      ends: [-1, 1].map(t => (2 * x + dx + t * dy) + "," + (2 * y + dy + t * dx)),
+      here: (x === cx && y === cy) || (x + dx === cx && y + dy === cy) }));
+  });
+  const group = edges.filter(e => e.here), points = new Set(group.flatMap(e => e.ends));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const e of edges) if (!group.includes(e) && e.ends.some(p => points.has(p))) { group.push(e); e.ends.forEach(p => points.add(p)); grew = true; }
+  }
+  return group.map(e => squares[e.k].village).find(Boolean);
 }
 function drawMap(cx, cy, springs) {
   const map = document.getElementById("map"), N = "http://www.w3.org/2000/svg", C = 24, out = [];
@@ -472,35 +483,15 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
   // 1: digging down to a new dungeon room
   const dig = document.createElement("button");
   dig.type = "button"; dig.textContent = "Dig down"; dig.hidden = true; dig.style.cssText = buttonStyle; ui.append(dig);
-  let dug = null, digForm = null;
+  let dug = null;
   fetch("/api/dug").then(r => r.json()).then(d => { if (d.open) dug = new Set(d.taken); cellKey = ""; }).catch(() => {});
-  dig.onclick = () => {
-    dig.blur(); held.clear(); target = null; if (panel) panel.close(); if (digForm) digForm.remove();
-    const [x, y] = here, make = (tag, props) => Object.assign(document.createElement(tag), props);
-    const form = digForm = make("form"), name = make("input", { required: true }), about = make("textarea", { rows: 3, maxLength: 600 }), err = make("div", { className: "error" });
-    name.type = "text"; name.maxLength = 60;
-    const picks = {};
-    form.append(make("h2", { textContent: "Dig a room below (" + x + ", " + y + ")" }), make("label", { textContent: "Room name" }), name,
-      make("label", { textContent: "Description (optional)" }), about);
-    for (const [k, text, list] of [["wall", "Walls", "stone mossy sandstone basalt brick"], ["floor", "Floor", "flagstone planks dirt tiles"], ["light", "Lighting", "torch candles crystals dark"]]) {
-      picks[k] = make("select");
-      for (const v of list.split(" ")) picks[k].add(new Option(v, v));
-      form.append(make("label", { textContent: text }), picks[k]);
-    }
-    const ok = make("button", { type: "submit", className: "btn", textContent: "Dig" }), no = make("button", { type: "button", className: "btn ghost", textContent: "Cancel", onclick: () => form.remove() });
-    const actions = make("div", { className: "actions" }); actions.append(ok, no); form.append(err, actions);
-    form.onsubmit = async e => {
-      e.preventDefault(); ok.disabled = true;
-      try {
-        const made = await post("/api/dig", { x, y, name: name.value, description: about.value, style: Object.fromEntries(Object.entries(picks).map(([k, s]) => [k, s.value])) });
-        form.remove(); descend(made.id);
-      } catch (x) { err.textContent = x.message; ok.disabled = false; }
-    };
-    document.getElementById("build").after(form); form.scrollIntoView({ block: "nearest" });
+  dig.onclick = () => { // the page's own build form, so it matches the dungeon
+    dig.blur(); held.clear(); target = null; if (panel) panel.close();
+    const [x, y] = here;
+    view.openDigger(x, y, descend).catch(() => { label.textContent = "Couldn't open the builder"; });
   };
 
   build.onclick = () => {
-    if (digForm) digForm.remove();
     build.blur();
     if (panel) panel.close();
     const [x, y] = here, k = x + "," + y;
@@ -525,7 +516,7 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
         cellKey = "";
       } });
     const form = document.getElementById("build").nextElementSibling;
-    form.querySelector(".actions").before(...nameFields(villageName, "Village name (if you add houses)"), ...nameFields(seaName, "Sea name (if you add a sea)"));
+    form.querySelector(".actions").before(...nameFields(villageName, "Village name (not used if the houses join a named village)"), ...nameFields(seaName, "Sea name (if you add a sea)"));
   };
   const gotSquares = fetch("/api/surface").then(r => r.json()).then(d => { squares = d.squares || {}; cellKey = ""; })
     .catch(() => { label.textContent = "Couldn't load buildings"; });
@@ -690,21 +681,16 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
       cellKey = cx + "," + cy;
       if (world) scene.remove(world);
       world = buildLand(cx, cy); scene.add(world);
-      for (const [k, q] of Object.entries(squares)) {
-        if (!q.village) continue;
-        const [x, y] = k.split(",").map(Number);
-        world.add(sign(q.village, x * CELL, hill(x * CELL, -y * CELL) + 6, -y * CELL));
-      }
-      for (const s of namedSeas()) world.add(sign(s.name, s.x * CELL, 4, -s.y * CELL)); drawWells(); drawSprings();
+      drawWells(); drawSprings();
       world.userData.sails = []; world.traverse(o => { if (o.name.includes("fan")) world.userData.sails.push(o); });
       // show the names of the village here and of any sea close by
       const names = [];
-      if (squares[cx + "," + cy]?.village) names.push("Village of " + squares[cx + "," + cy].village);
-      for (const s of namedSeas()) if (Math.hypot(s.x - cx, s.y - cy) < 7) names.push(s.name);
+      const village = villageAt(cx, cy);
+      if (village) names.push("Village of " + village);
+      names.push(...seaNames(cx, cy));
       label.textContent = [...names, "Surface (" + cx + ", " + cy + ")"].join(" · ");
       dig.hidden = !dug || dug.has(cx + "," + cy) || seaCells.has(cx + "," + cy) || !!springList[cx + "," + cy];
-      if (digForm) digForm.remove();
-      showAddress("surface", cx, cy, startRoom.id, () => !finished && here[0] === cx && here[1] === cy);
+        showAddress("surface", cx, cy, startRoom.id, () => !finished && here[0] === cx && here[1] === cy);
       build.hidden = !canBuild || !!squares[cx + "," + cy] || !!springList[cx + "," + cy]; // one build per square
       drawMap(cx, cy, springList);
     }
