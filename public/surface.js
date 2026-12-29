@@ -84,6 +84,34 @@ const GLSL = `uniform float time; uniform vec3 hero; uniform sampler2D seaMap; u
   vec3 haze(vec3 c, vec3 p) { return mix(c, vec3(0.81, 0.92, 0.97), smoothstep(40.0, 105.0, distance(p, cameraPosition))); }
   vec3 meadow(vec2 p) { return mix(vec3(0.33, 0.60, 0.20), vec3(0.62, 0.76, 0.27), smoothstep(0.3, 0.75, noise(p * 0.09))); }`;
 const heroAt = { value: new THREE.Vector3() };
+// Photographs from Poly Haven (CC0) for the beaches and the rocks.
+function photo(file, srgb) {
+  const t = new THREE.TextureLoader().load("/" + file);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const sandMap = photo("sand_03_diff_1k.jpg", false); // the ground shader writes screen colours directly
+const rockMap = photo("coast_sand_rocks_02_diff_1k.jpg", true);
+// The rock photo is laid on from three directions, so it wraps any shape without stretching.
+function rocky() {
+  const m = new THREE.MeshStandardMaterial({ roughness: 0.95 });
+  m.onBeforeCompile = sh => {
+    sh.uniforms.rockMap = { value: rockMap };
+    sh.vertexShader = "varying vec3 rockPos, rockSide;\n" + sh.vertexShader.replace("#include <begin_vertex>",
+      `#include <begin_vertex>
+       rockPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+       rockSide = normalize(mat3(modelMatrix) * objectNormal);`);
+    sh.fragmentShader = "uniform sampler2D rockMap;\nvarying vec3 rockPos, rockSide;\n" + sh.fragmentShader.replace("#include <map_fragment>",
+      `vec3 side = pow(abs(normalize(rockSide)), vec3(4.0));
+       side /= side.x + side.y + side.z;
+       vec3 q = rockPos * 0.17;
+       diffuseColor.rgb *= 2.4 * (texture2D(rockMap, q.zy).rgb * side.x + texture2D(rockMap, q.xz).rgb * side.y + texture2D(rockMap, q.xy).rgb * side.z);`);
+  };
+  m.customProgramCacheKey = () => "rocky";
+  return m;
+}
+const rockMat = rocky();
 const shader = (vertex, fragment, extra) => new THREE.ShaderMaterial({ uniforms: { time, hero: heroAt, seaMap: { value: seaMap }, origin: { value: origin } },
   vertexShader: GLSL + "varying vec3 p; varying vec2 v; varying float k;" + vertex,
   fragmentShader: GLSL + "varying vec3 p; varying vec2 v; varying float k;" + fragment, ...extra });
@@ -93,7 +121,10 @@ const groundMat = shader(`void main() { vec4 w = modelMatrix * vec4(position, 1.
   `void main() { float slope = hill(p.xz + vec2(1.0, 0.6)) - hill(p.xz);
     vec3 c = meadow(p.xz) * (0.9 + 0.12 * noise(p.xz * 1.5)) * (1.0 - clamp(slope * 0.6, -0.15, 0.2));
     float sand = smoothstep(0.2, 0.34, wetness(p.xz) + 0.06 * noise(p.xz));
-    gl_FragColor = vec4(haze(mix(c, vec3(0.9, 0.82, 0.57), sand), p), 1.0); }`);
+    vec3 beach = texture2D(sandMap, p.xz * 0.25).rgb * 1.75;
+    gl_FragColor = vec4(haze(mix(c, beach, sand), p), 1.0); }`);
+groundMat.uniforms.sandMap = { value: sandMap };
+groundMat.fragmentShader = "uniform sampler2D sandMap;\n" + groundMat.fragmentShader;
 const ground = new THREE.PlaneGeometry(220, 220, 220, 220).rotateX(-Math.PI / 2);
 
 const grassMat = shader(`void main() { vec4 w = modelMatrix * vec4(position, 1.0);
@@ -192,7 +223,7 @@ const loaded = Promise.all(Object.entries(HEIGHTS).map(([name, height]) =>
       const old = o.material, leafy = old.name.startsWith("Leaves");
       const m = leafy ? swaying(0xffffff, 0.012) : new THREE.MeshStandardMaterial({ roughness: 0.9 });
       m.color.copy(old.color); m.map = old.map; m.alphaTest = old.alphaTest; m.side = old.side;
-      o.material = m;
+      o.material = name.startsWith("Rock") ? rockMat : m;
       o.castShadow = o.receiveShadow = true;
     });
     const box3 = new THREE.Box3().setFromObject(scene), k = height / (box3.max.y - box3.min.y);
@@ -226,7 +257,7 @@ function street(g, seed) { // two plots and some clutter: mostly homes, sometime
     const name = rand(seed + i + 20) < 0.6 ? pick(HOMES, seed + i) : pick(SPECIALS, seed + i + 40);
     const turn = (rand(seed + i + 60) < 0.5 ? 0 : Math.PI) + (rand(seed + i + 61) - 0.5) * 0.3;
     if (!plant(g, name, x, 0, 1, turn)) return;
-    if (name !== "well_red") put(g, box, M.cliff, x, -0.55, 0, 3, 1.3, 2.6); // stone footing for slopes
+    if (name !== "well_red") put(g, box, rockMat, x, -0.55, 0, 3, 1.3, 2.6); // stone footing for slopes
   });
   for (let i = 0; i < 3; i++) plant(g, pick(PROPS, seed + i + 80), [-4.6, 0, 4.6][i], (rand(seed + i) < 0.5 ? -1 : 1) * 1.2, 1, i * 2);
 }
@@ -251,7 +282,7 @@ function barrier(kind, seed) {
   }
   if (kind === "cliff") for (let i = 0; i < 6; i++) {
     const h = 1.2 + rand(seed + i) * 1.3;
-    put(g, rock, i % 2 ? M.cliff : M.cliff2, -4.2 + i * 1.7, h * 0.6, 0, 1.3, h, 1.1).rotation.y = i * 1.7;
+    put(g, rock, rockMat, -4.2 + i * 1.7, h * 0.6, 0, 1.3, h, 1.1).rotation.y = i * 1.7;
     put(g, leaves, M.grass, -4.2 + i * 1.7, h * 1.5, 0, 0.8, 0.25, 0.7);
   }
   if (kind === "house") for (const x of [-2.5, 2.5]) {
