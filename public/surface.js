@@ -1,5 +1,6 @@
 // The surface world: a sunny meadow that visitors build on with trees, sea, cliffs and houses.
 // Surface square (x, y) sits directly above dungeon room (x, y). Saved by surface-server.js.
+import { applySky, SUN } from "./outdoors.js";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
@@ -22,7 +23,7 @@ const time = { value: 0 };
 const bands = new THREE.DataTexture(new Uint8Array([110, 180, 255]), 3, 1, THREE.RedFormat);
 bands.needsUpdate = true;
 function swaying(color, amount) {
-  const m = new THREE.MeshToonMaterial({ color, gradientMap: bands });
+  const m = new THREE.MeshStandardMaterial({ color, roughness: 0.9 });
   m.onBeforeCompile = sh => {
     sh.uniforms.time = time;
     sh.vertexShader = "uniform float time;\n" + sh.vertexShader.replace("#include <begin_vertex>",
@@ -162,7 +163,7 @@ function backdrop() {
   return g;
 }
 
-const mat = color => new THREE.MeshToonMaterial({ color, gradientMap: bands });
+const mat = color => new THREE.MeshStandardMaterial({ color, roughness: 0.9 });
 const box = new THREE.BoxGeometry(1, 1, 1), trunk = new THREE.CylinderGeometry(0.2, 0.28, 1, 7),
       leaves = new THREE.IcosahedronGeometry(1, 1), rock = new THREE.DodecahedronGeometry(1),
       roof = new THREE.ConeGeometry(1, 1, 4).rotateY(Math.PI / 4);
@@ -173,7 +174,8 @@ const M = {
 };
 function put(parent, geo, m, x, y, z, sx, sy, sz) {
   const o = new THREE.Mesh(geo, m);
-  o.position.set(x, y, z); o.scale.set(sx, sy, sz); parent.add(o);
+  o.position.set(x, y, z); o.scale.set(sx, sy, sz); o.castShadow = o.receiveShadow = !!m.isMeshStandardMaterial;
+  parent.add(o);
   return o;
 }
 // 3D models from the Stylized Nature MegaKit by Quaternius (CC0), in public/models/nature
@@ -188,9 +190,10 @@ const loaded = Promise.all(Object.entries(HEIGHTS).map(([name, height]) =>
     scene.traverse(o => {
       if (!o.isMesh) return;
       const old = o.material, leafy = old.name.startsWith("Leaves");
-      const m = leafy ? swaying(0xffffff, 0.012) : new THREE.MeshToonMaterial({ gradientMap: bands });
+      const m = leafy ? swaying(0xffffff, 0.012) : new THREE.MeshStandardMaterial({ roughness: 0.9 });
       m.color.copy(old.color); m.map = old.map; m.alphaTest = old.alphaTest; m.side = old.side;
       o.material = m;
+      o.castShadow = o.receiveShadow = true;
     });
     const box3 = new THREE.Box3().setFromObject(scene), k = height / (box3.max.y - box3.min.y);
     scene.scale.setScalar(k); scene.position.y = -box3.min.y * k;
@@ -209,7 +212,8 @@ const PROPS = ["barrel", "crate_A_big", "sack", "wheelbarrow"];
 const villageLoaded = Promise.all([...HOMES, ...SPECIALS, ...PROPS].map(name =>
   loadModel("/models/village/" + name + ".glb").then(({ scene }) => {
     scene.traverse(o => {
-      if (o.isMesh) o.material = new THREE.MeshToonMaterial({ gradientMap: bands, map: o.material.map });
+      if (o.isMesh) o.castShadow = o.receiveShadow = true;
+      if (o.isMesh) o.material = new THREE.MeshStandardMaterial({ roughness: 0.85, map: o.material.map });
     });
     const box3 = new THREE.Box3().setFromObject(scene), size = box3.getSize(new THREE.Vector3());
     // buildings are sized by their footprint, so each one fits its plot
@@ -261,6 +265,15 @@ function barrier(kind, seed) {
     }
   }
   return g;
+}
+// The meadow draws itself, so shadows go on a see-through sheet laid just above the ground.
+const shade = new THREE.ShadowMaterial({ opacity: 0.32, depthWrite: false });
+function shadowSheet(x, z) {
+  const g = new THREE.PlaneGeometry(80, 80, 80, 80).rotateX(-Math.PI / 2), p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setY(i, hill(p.getX(i) + x, p.getZ(i) + z) + 0.15);
+  const sheet = new THREE.Mesh(g, shade);
+  sheet.position.set(x, 0, z); sheet.receiveShadow = true;
+  return sheet;
 }
 function buildLand(cx, cy) {
   const land = new THREE.Group(), v = new THREE.Vector3();
@@ -409,12 +422,17 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x79cfff);
   scene.fog = new THREE.Fog(0xcfebf7, 30, 90);
-  scene.add(new THREE.HemisphereLight(0xdff1ff, 0x8fae55, 1.7));
-  const sun = new THREE.DirectionalLight(0xffe9b0, 2.2); sun.position.set(8, 14, 6); scene.add(sun);
+  scene.add(new THREE.HemisphereLight(0xdff1ff, 0x8fae55, 0.5));
+  const sun = new THREE.DirectionalLight(0xffe9b0, 2.2); scene.add(sun, sun.target);
+  view.renderer.shadowMap.enabled = true;
+  sun.castShadow = true; sun.shadow.mapSize.setScalar(small ? 1024 : 2048); sun.shadow.normalBias = 0.05;
+  Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 120 });
   const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 400);
   const far = backdrop(); scene.add(far);
+  applySky(scene, () => { far.children[0].visible = false; scene.fog.color.set(0xc4d0e0); }); // the photo replaces the painted dome
   let lift = 0;
   const hero = view.hero.root.clone(); hero.visible = true; hero.rotation.set(0, 0, 0); scene.add(hero);
+  hero.traverse(o => { if (o.isMesh) o.castShadow = true; });
   const [legL, legR, armL, armR] = hero.children[0].children.slice(-4);
   // every staircase in the dungeon comes up as a stone stairwell
   const wells = new THREE.Group(); scene.add(wells);
@@ -679,8 +697,9 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
     if (world) for (const sail of world.userData.sails) sail.rotation.z = t * 0.8;
     if (cellKey !== cx + "," + cy) {
       cellKey = cx + "," + cy;
-      if (world) scene.remove(world);
+      if (world) { scene.remove(world); world.userData.sheet.geometry.dispose(); }
       world = buildLand(cx, cy); scene.add(world);
+      world.add(world.userData.sheet = shadowSheet(cx * CELL, -cy * CELL));
       drawWells(); drawSprings();
       world.userData.sails = []; world.traverse(o => { if (o.name.includes("fan")) world.userData.sails.push(o); });
       // show the names of the village here and of any sea close by
@@ -723,6 +742,9 @@ export function openSurface(view, audio, at) { // at: where a parachute lands yo
     lift += ((sideAt(cx, cy, "s") === "open" ? 0 : 1) - lift) * Math.min(1, dt * 2);
     camera.position.set(pos.x, Math.max(y + 5 + lift * 4.5, hill(pos.x, pos.z + 11.5) + 2.5), pos.z + 11.5); camera.lookAt(pos.x, y + 1.6, pos.z - 3);
     far.position.set(pos.x, 0, pos.z);
+    // the sun travels with you, so shadows stay sharp wherever you walk
+    sun.target.position.copy(hero.position);
+    sun.position.copy(hero.position).addScaledVector(SUN, 60);
     view.renderer.render(scene, camera);
     // go down a staircase you clicked on, or one you steer into with the keys
     const clicked = wanted && Math.hypot(pos.x - wanted.x * CELL, pos.z + wanted.y * CELL) < 1.5 ? wanted : null;

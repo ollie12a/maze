@@ -1,4 +1,5 @@
 // The sky: clouds above the surface, joined by rainbows. Cloud (x, y) floats over surface square (x, y).
+import { applySky, SUN } from "./outdoors.js";
 import * as THREE from "three";
 
 const CELL = 10, R = 5, SPEED = 4.5, DROP = 60;
@@ -155,7 +156,9 @@ export function openSky(view, audio, from, landed) {
   const sound = skySound(audio ? audio.prefs : { sfx: true });
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x6fc3ff); scene.fog = new THREE.Fog(0xbfe4ff, 60, 260);
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x8fb0d8, 2.2));
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8fb0d8, 1.4));
+  const sun = new THREE.DirectionalLight(0xfff1d6, 1.2); sun.position.copy(SUN); scene.add(sun);
+  applySky(scene);
   const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
   const hero = view.hero.root.clone(); hero.visible = true; hero.rotation.set(0, 0, 0); scene.add(hero);
   const [legL, legR, armL, armR] = hero.children[0].children.slice(-4);
