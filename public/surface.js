@@ -180,17 +180,58 @@ const sky = shader(`void main() { p = position; gl_Position = projectionMatrix *
     float n = noise(q) * 0.6 + noise(q * 2.7) * 0.28 + noise(q * 6.0) * 0.12;
     c = mix(c, vec3(1.0, 0.99, 0.95), smoothstep(0.52, 0.72, n) * smoothstep(0.02, 0.15, d.y));
     gl_FragColor = vec4(c, 1.0); }`, { side: THREE.BackSide, depthWrite: false });
+// A ring of rugged mountains. Its shape is worked out once from layers of random bumps.
+function bumps(x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z), fx = x - ix, fz = z - iz;
+  const at = (a, b) => rand(a * 57 + b * 131), ease = t => t * t * (3 - 2 * t);
+  const u = ease(fx), w = ease(fz);
+  return (at(ix, iz) * (1 - u) + at(ix + 1, iz) * u) * (1 - w) + (at(ix, iz + 1) * (1 - u) + at(ix + 1, iz + 1) * u) * w;
+}
+function ridges(x, z) { // sharp crests, with smaller and smaller crags on them
+  let sum = 0, size = 0.55;
+  for (let o = 0; o < 5; o++, size *= 0.5, x = x * 2.1 + 7, z = z * 2.1 + 3) sum += size * (1 - Math.abs(bumps(x, z) * 2 - 1)) ** 2;
+  return sum;
+}
+function mountains() {
+  const AROUND = 480, OUT = 40, IN = 112, DEEP = 70, at = [], index = [];
+  for (let i = 0; i < AROUND; i++) for (let j = 0; j <= OUT; j++) {
+    const a = i / AROUND * Math.PI * 2, t = j / OUT, r = IN + t * DEEP, x = Math.sin(a) * r, z = Math.cos(a) * r;
+    const rise = Math.sin(Math.PI * t) ** 1.3;
+    at.push(x, -3 + rise * (3 + 44 * ridges(x * 0.035, z * 0.035) * (0.45 + bumps(x * 0.018 + 20, z * 0.018 + 20))), z);
+    if (j < OUT) {
+      const v = i * (OUT + 1) + j, next = ((i + 1) % AROUND) * (OUT + 1) + j;
+      index.push(v, v + 1, next, next, v + 1, next + 1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(at, 3));
+  geo.setIndex(index); geo.computeVertexNormals();
+  return new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    uniforms: { rockMap: { value: rockMap }, sunDir: { value: SUN } },
+    vertexShader: `varying vec3 p, n;
+      void main() { p = position; n = normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `uniform sampler2D rockMap; uniform vec3 sunDir; varying vec3 p, n;
+      void main() {
+        vec3 up = normalize(n);
+        vec2 q = vec2(p.x + p.z, p.y * 2.0);
+        float grain = dot(texture2D(rockMap, q * 0.035).rgb, vec3(0.33)) * 9.0;
+        float patchy = dot(texture2D(rockMap, p.xz * 0.011).rgb, vec3(0.33)) * 10.0;
+        vec3 c = mix(vec3(0.13, 0.11, 0.10), vec3(0.25, 0.22, 0.20), clamp(patchy - 0.3, 0.0, 1.0));
+        c = mix(vec3(0.045, 0.085, 0.035), c, smoothstep(5.0, 14.0, p.y + patchy * 4.0)); // wooded lower slopes
+        c *= 0.55 + 0.55 * grain;
+        float snow = smoothstep(19.0, 26.0, p.y + (patchy - 0.8) * 9.0 + (grain - 0.8) * 3.0) * smoothstep(0.35, 0.65, up.y);
+        c = mix(c, vec3(0.82, 0.85, 0.9), snow);
+        c *= vec3(0.45, 0.52, 0.68) + vec3(1.25, 1.12, 0.95) * max(dot(up, sunDir), 0.0);
+        float mist = 0.3 + 0.55 * (1.0 - smoothstep(-2.0, 12.0, p.y)); // distance haze, thickest at the foot
+        gl_FragColor = vec4(mix(c, vec3(0.46, 0.50, 0.62), mist), 1.0);
+        #include <colorspace_fragment>
+      }`,
+  }));
+}
 function backdrop() {
   const g = new THREE.Group(), dome = new THREE.Mesh(new THREE.SphereGeometry(180, 32, 16), sky);
   g.add(dome);
-  const peak = new THREE.ConeGeometry(1, 1, 7);
-  [[150, 0x9fc4e4, 34], [125, 0x7ba9cf, 20]].forEach(([r, color, tall], n) => {
-    const m = new THREE.MeshBasicMaterial({ color, fog: false });
-    for (let i = 0; i < 22; i++) {
-      const a = (i + n * 0.5) / 22 * Math.PI * 2, h = tall * (0.45 + rand(i + n * 40));
-      put(g, peak, m, Math.sin(a) * r, h / 2 - 3, Math.cos(a) * r, 26, h, 26);
-    }
-  });
+  g.add(mountains());
   return g;
 }
 
